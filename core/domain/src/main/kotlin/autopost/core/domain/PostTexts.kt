@@ -30,6 +30,12 @@ sealed interface DraftProblem {
 
     data object NoPricePlaceholder : DraftProblem
 
+    /** {price} more than once: the price is stated once. */
+    data class PriceMoreThanOnce(val count: Int) : DraftProblem
+
+    /** Stray braces ("{{price}}", "{ price }") would reach the group as typed. */
+    data object BrokenPlaceholder : DraftProblem
+
     data class UnknownPlaceholder(val names: List<String>) : DraftProblem
 
     /** The admin did not allow links, and the words carry {link} or {support}. */
@@ -52,8 +58,17 @@ sealed interface DraftProblem {
     data object NoBackTranslation : DraftProblem
 }
 
-/** What a draft is checked against. */
-data class DraftContext(val linksAllowed: Boolean, val avoidWords: List<String> = emptyList())
+/**
+ * What a draft is checked against. [protectedTerms] are names kept as they are (the product's title, the glossary's
+ * keep terms): "Free Fire" is a game, not a false claim, and "R6 Credits" is not a price in rand. A term is protected only
+ * if it types no price or link itself. [language] turns on price forms only one market uses ("50k" in Vietnamese).
+ */
+data class DraftContext(
+    val linksAllowed: Boolean,
+    val avoidWords: List<String> = emptyList(),
+    val protectedTerms: List<String> = emptyList(),
+    val language: String = "",
+)
 
 /**
  * Checks a draft's words before a person ever sees them (PLAN.md Sprint 7 acceptance: no prices in model output). The
@@ -69,9 +84,17 @@ object DraftCheck {
     const val MAX_LENGTH = 900
 
     private val placeholder = Regex("""\{([A-Za-z_]+)\}""")
+
+    // Top-level domains a shop or chat link is likely to use, the launch markets' own included. Any other domain is
+    // caught when a path follows it ("x.abc/…").
+    private const val TLDS =
+        "com|net|org|io|me|co|app|dev|xyz|shop|store|site|online|link|gg|ly|to|info|biz|pro|top|club|vip|cc|tv|ai|asia|" +
+            "vn|ph|br|mx|es|pt|fr|ru|cn|ae|sa|eg|ma|za|ke|tz|ng|in|pk|bd|uk|us|de|eu|id|my|th|sg"
     private val typedLink = Regex(
-        """(?i)\b(?:https?://\S+|www\.\S+|t\.me/\S+|telegram\.me/\S+|[a-z0-9-]+\.(?:com|net|org|io|me|shop|store)\b\S*)""" +
-            """|(?<![\w.])@[A-Za-z0-9_]{4,}""",
+        """(?i)(?:\b(?:https?|tg)://\S+|\bwww\.\S+|\b(?:t|telegram)\.(?:me|dog)/\S*""" +
+            """|\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?:$TLDS)(?![a-z0-9-])(?:/\S*)?""" +
+            """|\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.[a-z]{2,24}/\S*)""" +
+            """|(?<![\w.])@ ?[A-Za-z][A-Za-z0-9_]{3,}""",
     )
     private val falseClaims = listOf(
         "official", "authorized", "authorised", "guaranteed", "guarantee", "limited time", "only today", "today only",
@@ -80,25 +103,55 @@ object DraftCheck {
     )
 
     fun check(text: String, backTranslation: String, context: DraftContext): List<DraftProblem> = buildList {
-        val names = placeholder.findAll(text).map { it.groupValues[1] }.toList()
-        val words = text.replace(placeholder, " ")
-        val typed = PriceRules.typedPrices(words) + PriceRules.typedPrices(backTranslation.replace(placeholder, " "))
-        if (typed.isNotEmpty()) add(DraftProblem.TypedPrice(typed.distinct()))
-        if ("price" !in names) add(DraftProblem.NoPricePlaceholder)
-        names.filter { it !in PLACEHOLDERS }.distinct().takeIf { it.isNotEmpty() }?.let { add(DraftProblem.UnknownPlaceholder(it)) }
-        val links = typedLink.findAll(words).map { it.value }.toList()
-        if (links.isNotEmpty()) add(DraftProblem.TypedLink(links))
+        val shown = normal(text)
+        val back = normal(backTranslation)
+        val names = placeholder.findAll(shown).map { it.groupValues[1] }.toList()
+        val terms = usableTerms(context)
+        val words = mask(shown.replace(placeholder, " "), terms)
+        val backWords = mask(back.replace(placeholder, " "), terms)
+        addAll(priceProblems(words, backWords, names, context.language))
+        val links = typedLink.findAll(words).map { it.value }.toList() + typedLink.findAll(backWords).map { it.value }
+        if (links.isNotEmpty()) add(DraftProblem.TypedLink(links.distinct()))
         if (!context.linksAllowed && names.any { it in LINK_PLACEHOLDERS }) add(DraftProblem.LinkNotAllowed)
         if (context.linksAllowed && "link" !in names) add(DraftProblem.NoLinkPlaceholder)
-        val lowerBack = backTranslation.lowercase()
-        falseClaims.filter { Regex("""(?<![a-z])${Regex.escape(it)}(?![a-z])""").containsMatchIn(lowerBack) }
+        val lowerBack = backWords.lowercase()
+        falseClaims.filter { Regex("""(?<![\p{L}])${Regex.escape(it)}(?![\p{L}])""").containsMatchIn(lowerBack) }
             .takeIf { it.isNotEmpty() }?.let { add(DraftProblem.FalseClaim(it)) }
-        val lowerText = text.lowercase()
+        val lowerText = shown.lowercase()
         context.avoidWords.filter { it.isNotBlank() && it.lowercase() in lowerText }.takeIf { it.isNotEmpty() }
             ?.let { add(DraftProblem.AvoidedWord(it)) }
         if (text.length > MAX_LENGTH) add(DraftProblem.TooLong(text.length, MAX_LENGTH))
         if (backTranslation.isBlank()) add(DraftProblem.NoBackTranslation)
     }
+
+    private fun priceProblems(words: String, backWords: String, names: List<String>, language: String): List<DraftProblem> = buildList {
+        val typed = PriceRules.typedPrices(words, language) + PriceRules.typedPrices(backWords)
+        if (typed.isNotEmpty()) add(DraftProblem.TypedPrice(typed.distinct()))
+        val prices = names.count { it == "price" }
+        if (prices == 0) add(DraftProblem.NoPricePlaceholder)
+        if (prices > 1) add(DraftProblem.PriceMoreThanOnce(prices))
+        if ('{' in words || '}' in words) add(DraftProblem.BrokenPlaceholder)
+        names.filter { it !in PLACEHOLDERS }.distinct().takeIf { it.isNotEmpty() }?.let { add(DraftProblem.UnknownPlaceholder(it)) }
+    }
+
+    /** Full-width and other look-alike forms ("＄５", "＠shop") read as the plain ones. */
+    private fun normal(value: String): String = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC)
+
+    /**
+     * A name that types a price or a link itself is not protected: it would let that price or link through. The rand
+     * rule is left out here, since "R6" in a game's name is exactly what the name protects.
+     */
+    private fun usableTerms(context: DraftContext): List<String> = context.protectedTerms.map(::normal).map { it.trim() }
+        .filter { it.length >= MIN_TERM && PriceRules.typedPrices(it, NAME_CHECK).isEmpty() && !typedLink.containsMatchIn(it) }
+        .sortedByDescending { it.length }
+
+    private fun mask(value: String, terms: List<String>): String =
+        terms.fold(value) { acc, term -> acc.replace(term, " ", ignoreCase = true) }
+
+    private const val MIN_TERM = 2
+
+    /** Not a language code: the general price forms only. */
+    private const val NAME_CHECK = "name"
 }
 
 /** How a group's language was decided. The admin's word always wins (PLAN.md Sprint 7). */

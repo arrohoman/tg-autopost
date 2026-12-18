@@ -195,6 +195,17 @@ class PostTextServiceTest {
     }
 
     @Test
+    fun `words a person types keep the product's name safe but not a typed link`(): Unit = withKit {
+        group(-1, "es")
+        val source = db.sources.sources().single()
+        db.repo.ingest(source.id, ProductListing("a", "Free Fire Diamonds 520", "520 diamonds", "", "", null, true))
+        val named = service.editByHand(productId, "es", "Free Fire Diamonds 520 por {price}", "Free Fire Diamonds 520 for {price}", "owner")
+        assertIs<Outcome.Ok<*>>(named)
+        val linked = service.editByHand(productId, "es", "Compra en shop.vn por {price}", "Buy at shop.vn for {price}", "owner")
+        assertTrue(((linked as Outcome.Err).error as TextError.BadWords).problems.any { it is autopost.core.domain.DraftProblem.TypedLink })
+    }
+
+    @Test
     fun `a run drafts each missing text once and reports writer failures without retrying`(): Unit = withKit {
         group(-1, "es")
         group(-2, "ar")

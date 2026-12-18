@@ -66,20 +66,31 @@ class LanguageService(
             admin != null -> Outcome.Ok(
                 save(GroupLanguage(communityId, admin, LanguageSource.ADMIN, null, emptyList(), emptyMap(), 0, now), actor),
             )
-            saved != null && !force && !needsReading(saved, now) -> Outcome.Ok(saved)
+            // The admin no longer names one language: the old admin language is read again.
+            saved != null && !force && !needsReading(saved, now, adminGone = saved.source == LanguageSource.ADMIN) -> Outcome.Ok(saved)
             !group.isMember -> Outcome.Err(LanguageCheckError.NotAMember)
             else -> {
                 val sampler = samplerFor(group.accountId) ?: return Outcome.Err(LanguageCheckError.AccountOffline)
                 when (val t = sampleTotals(sampler, group.chatId)) {
                     is Outcome.Err -> t
-                    is Outcome.Ok -> Outcome.Ok(save(decided(communityId, t.value, now), actor))
+                    is Outcome.Ok -> Outcome.Ok(save(afterReading(saved, decided(communityId, t.value, now)), actor))
                 }
             }
         }
     }
 
-    private fun needsReading(saved: GroupLanguage, now: Instant): Boolean =
-        saved.source != LanguageSource.OWNER && saved.source != LanguageSource.ADMIN && LanguageRules.recheckDue(saved.checkedAt, now)
+    private fun needsReading(saved: GroupLanguage, now: Instant, adminGone: Boolean): Boolean = when (saved.source) {
+        LanguageSource.OWNER -> false
+        LanguageSource.ADMIN -> adminGone
+        else -> LanguageRules.recheckDue(saved.checkedAt, now)
+    }
+
+    /** The owner's answer stands: a new reading only refreshes the totals behind it. */
+    private fun afterReading(saved: GroupLanguage?, fresh: GroupLanguage): GroupLanguage = if (saved?.source == LanguageSource.OWNER) {
+        saved.copy(totals = fresh.totals, undetermined = fresh.undetermined, checkedAt = fresh.checkedAt)
+    } else {
+        fresh
+    }
 
     private fun decided(communityId: Long, totals: LanguageTotals, now: Instant): GroupLanguage =
         when (val d = LanguageRules.decide(totals, adminLanguage = null)) {
@@ -129,11 +140,7 @@ class LanguageService(
         return destinations.list().filter { it.isMember && it.permission !is PermissionState.NotAllowed }.filter { d ->
             val saved = texts.language(d.id)
             saved == null ||
-                (
-                    saved.source != LanguageSource.OWNER &&
-                        saved.source != LanguageSource.ADMIN &&
-                        LanguageRules.recheckDue(saved.checkedAt, now)
-                    )
+                needsReading(saved, now, adminGone = saved.source == LanguageSource.ADMIN && adminLanguage(d.permission) == null)
         }.map { it.id }
     }
 

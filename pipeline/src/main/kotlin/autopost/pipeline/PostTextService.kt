@@ -3,6 +3,7 @@ package autopost.pipeline
 import autopost.ai.Draft
 import autopost.ai.DraftRequest
 import autopost.ai.Glossary
+import autopost.ai.PromptRules
 import autopost.ai.WriterError
 import autopost.core.data.DecideResult
 import autopost.core.data.DestinationRepository
@@ -109,7 +110,7 @@ class PostTextService(
             is Outcome.Ok -> save(
                 NewPostText(productId, language, "", "", product.contentHash, ""),
                 written.value,
-                context(need, request.glossary),
+                PromptRules.checkContext(request),
                 actor,
             )
         }
@@ -146,7 +147,9 @@ class PostTextService(
         val product = products.product(productId) ?: return Outcome.Err(TextError.NoSuchProduct)
         val need = needs()[language] ?: return Outcome.Err(TextError.LanguageNotNeeded)
         val glossary = texts.glossary(language)
-        val problems = DraftCheck.check(text, backTranslation, context(need, Glossary(avoid = glossary[GlossaryKind.AVOID].orEmpty())))
+        val keep = glossary[GlossaryKind.KEEP].orEmpty()
+        val context = DraftContext(need.linksAllowed, glossary[GlossaryKind.AVOID].orEmpty(), listOf(product.title) + keep, language)
+        val problems = DraftCheck.check(text, backTranslation, context)
         if (problems.isNotEmpty()) return Outcome.Err(TextError.BadWords(problems))
         texts.retireStale(productId, product.contentHash, actor)
         return Outcome.Ok(
@@ -179,6 +182,4 @@ class PostTextService(
         }
         return DraftRunReport(drafted, retired, failed)
     }
-
-    private fun context(need: LanguageNeed, glossary: Glossary) = DraftContext(need.linksAllowed, glossary.avoid)
 }

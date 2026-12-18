@@ -27,7 +27,14 @@ class PostTextRepositoryTest {
 
     private val clock = FakeClock()
 
-    private class Kit(val db: OpenDatabase, val texts: PostTextRepository, val productId: Long, val communityId: Long)
+    private class Kit(
+        val db: OpenDatabase,
+        val texts: PostTextRepository,
+        val productId: Long,
+        val communityId: Long,
+        val products: ProductRepository,
+        val sourceId: Long,
+    )
 
     private fun withKit(block: Kit.() -> Unit) = openOk(files(dir), newKey(), clock).use { db ->
         val audit = AuditLog(db.database, clock)
@@ -48,10 +55,12 @@ class PostTextRepositoryTest {
         val destinations = DestinationRepository(db.database, clock, audit)
         val defaults = NewDestinationDefaults(Defaults.NEW_DESTINATION_RULES, ZoneId.of("UTC"))
         destinations.sync(account, listOf(JoinedChat(-1001, "G", "g", CommunityKind.SUPERGROUP)), complete = false, defaults, "owner")
-        Kit(db, PostTextRepository(db.database, clock, audit), id, destinations.list(account).single().id).block()
+        Kit(db, PostTextRepository(db.database, clock, audit), id, destinations.list(account).single().id, products, source.id).block()
     }
 
-    private fun Kit.draft(language: String = "es", hash: String = "h1", text: String = "Monedas por {price}") =
+    private fun Kit.hash(): String = products.product(productId)?.contentHash.orEmpty()
+
+    private fun Kit.draft(language: String = "es", hash: String = hash(), text: String = "Monedas por {price}") =
         texts.saveDraft(NewPostText(productId, language, text, "Coins for {price}", hash, "ollama:m"), "system")
 
     @Test
@@ -92,6 +101,24 @@ class PostTextRepositoryTest {
     }
 
     @Test
+    fun `a draft written for older product words is retired, never approved`(): Unit = withKit {
+        val d = draft()
+        products.ingest(sourceId, ProductListing("a", "Coins 600", "now 600", "", "", null, true))
+        assertEquals(DecideResult.OutOfDate, texts.decide(d.id, approve = true, "owner"))
+        assertEquals(PostTextState.RETIRED, texts.byId(d.id)?.state)
+        assertNull(texts.approved(productId, "es"))
+    }
+
+    @Test
+    fun `approved words for older product details no longer count as approved`(): Unit = withKit {
+        val d = draft()
+        texts.decide(d.id, approve = true, "owner")
+        assertEquals(d.id, texts.approved(productId, "es")?.id)
+        products.ingest(sourceId, ProductListing("a", "Coins 600", "now 600", "", "", null, true))
+        assertNull(texts.approved(productId, "es"))
+    }
+
+    @Test
     fun `changed product words retire every language's texts once`(): Unit = withKit {
         val es = draft("es")
         texts.decide(es.id, approve = true, "owner")
@@ -105,7 +132,7 @@ class PostTextRepositoryTest {
 
     @Test
     fun `rejections are counted per product, language and content`(): Unit = withKit {
-        repeat(2) { texts.decide(draft().id, approve = false, "owner") }
+        repeat(2) { texts.decide(draft(hash = "h1").id, approve = false, "owner") }
         texts.decide(draft(hash = "h2").id, approve = false, "owner")
         assertEquals(2L, texts.rejections(productId, "es", "h1"))
         assertEquals(1L, texts.rejections(productId, "es", "h2"))

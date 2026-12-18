@@ -39,13 +39,19 @@ object PriceRules {
 
     // A currency sign, a known code, or a currency word in English or a launch language, next to any digit
     // (ASCII or native: "৳৫০০", "₹५००", "۵۰۰ روپے"). Over-matching is fine here: a post text has no business with either.
-    private const val SIGN = "[$€£₹৳₨¥₩₽₺₦₱₫元]"
+    // 元 is the yuan, but 元宝 is an in-game currency, not money.
+    private const val SIGN = "(?:[$€£₹৳₨¥₩₽₺₦₱₫¢]|元(?![宝寶]))"
 
     // English and the launch markets' own words (the price is always shown in US dollars, but a typed price in any currency
-    // is still a typed price): dong, yuan and kuai, ruble, shilling, rand, dirham, riyal, peso, real.
+    // is still a typed price): US dollars and cents in each launch language, dong, yuan and kuai, ruble, shilling, rand,
+    // dirham, riyal, peso, real. Words that take endings (Russian, Arabic plurals) match any ending.
     private const val WORDS =
-        "dollars?|dólar(?:es)?|dolar(?:es)?|euros?|pounds?|rupees?|taka|tk|rs\\.?|টাকা|রুপি|रुपये|रुपए|रु\\.?|روپے|روپیہ|" +
-            "ریال|ريال|دولار|درهم|دينار|جنيه|đồng|dong|vnd|块|塊|руб\\.?|рублей|рубля|рубль|ksh|tsh|kes|tzs|shillings?|rand|pesos?|reais"
+        "dollars?|dólar(?:es)?|dolar(?:es)?|dólares|euros?|pounds?|rupees?|cents?|centavos?|céntimos?|centimes?|" +
+            "taka|tk|rs\\.?|টাকা|রুপি|रुपये|रुपए|रु\\.?|روپے|روپیہ|" +
+            "ریال\\p{L}*|ريال\\p{L}*|دولار\\p{L}*|درهم|دراهم|دينار|جنيه|سنت\\p{L}*|" +
+            "đồng|dong|đô(?:[ \\u00a0]la)?|đ|vnd|美元|美金|美刀|块|塊|人民币|yuan|rmb|cny|" +
+            "долл\\p{L}*|руб\\.?|рубл\\p{L}*|цент\\p{L}*|" +
+            "ksh|tsh|kes|tzs|shillings?|dola|dolyar|idola|amadola|rand|pesos?|piso|reais|reales|real"
     private val CODES = PriceText.CODES.joinToString("|")
 
     // Codes only in capitals ("TRY 3" is lira, "try 3 packs" is not); the common ones and the words in any case.
@@ -53,21 +59,38 @@ object PriceRules {
     private const val GAP = "[ \\u00a0\\u202f]?"
     private const val DIGIT = "\\p{Nd}"
 
-    // "100 nghìn đồng", "5 тыс. руб", "2 mil pesos": a size word may sit between the number and the currency.
-    private const val SIZE_WORD = "(?:nghìn|ngàn|triệu|k|mil|mille|millions?|thousands?|тыс\\.?|млн\\.?|千|万|萬|elfu|alfu)"
+    // Chinese numerals before a yuan or dollar word: "五元", "十块", "两美元".
+    private const val HAN_NUMBER = "[零〇一二两三四五六七八九十百千万萬]+"
+    private const val HAN_MONEY = "(?:美元|美金|元(?![宝寶])|块|塊)"
+
+    // "100 nghìn đồng", "5 тыс. руб", "2 mil pesos", "1.50 US dollars": a size word or "US" may sit between the number
+    // and the currency.
+    private const val BETWEEN = "(?:nghìn|ngàn|triệu|k|mil|mille|millions?|thousands?|тыс\\.?|млн\\.?|千|万|萬|elfu|alfu|us|u\\.s\\.)"
     private val currencyNextToDigit = Regex(
-        "$CURRENCY$GAP$DIGIT|$DIGIT$GAP(?:$SIZE_WORD$GAP)?$CURRENCY|$RAND$GAP$DIGIT",
+        "$CURRENCY$GAP$DIGIT|$DIGIT$GAP(?:$BETWEEN$GAP)?$CURRENCY|$HAN_NUMBER$GAP$HAN_MONEY",
         RegexOption.IGNORE_CASE,
     )
 
-    // South African rand is written "R99" or "R 99": a capital R on its own, before the number only.
-    private const val RAND = "(?<![\\p{L}\\p{N}])(?-i:R)"
+    // South African rand, "R99" or "R 99": a capital R on its own, then a number that ends there. Only in English and
+    // Zulu text, where a price in rand is likely; "R6 Credits" (a game) is protected by its name, not by this rule.
+    private val rand = Regex("(?<![\\p{L}\\p{N}])R ?\\p{Nd}+(?:[.,]\\p{Nd}+)?(?![\\p{L}\\p{N}])")
+    private val RAND_LANGUAGES = setOf("", "en", "zu")
+
+    // In Vietnamese, "50k" is money (50,000 dong) in everyday writing.
+    private val vietnameseK = Regex("(?<![\\p{L}\\p{N}])\\p{Nd}+(?:[.,]\\p{Nd}+)?[ \\u00a0]?k(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
 
     /**
      * Post text never carries a typed price: prices are the `{price}` placeholder, filled at send time (CLAUDE.md
-     * coding conventions). Returns the typed prices found, so a validator can refuse the text and say where.
+     * coding conventions). Returns the typed prices found, so a validator can refuse the text and say where. The text is
+     * normalised first (NFKC), so full-width "＄５" is read as "$5". [language] turns on the forms only one market uses.
      */
-    fun typedPrices(text: String): List<String> = currencyNextToDigit.findAll(text).map { it.value }.toList()
+    fun typedPrices(text: String, language: String = ""): List<String> {
+        val plain = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC)
+        val found = currencyNextToDigit.findAll(plain).map { it.value }.toMutableList()
+        if (language in RAND_LANGUAGES) found += rand.findAll(plain).map { it.value }
+        if (language == "vi") found += vietnameseK.findAll(plain).map { it.value }
+        return found
+    }
 
     /** One price a product really had, from its history. */
     data class PricePoint(val at: Instant, val price: Money)

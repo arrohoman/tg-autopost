@@ -13,10 +13,18 @@ import kotlinx.coroutines.withContext
 import java.time.Duration
 
 /** The real Claude call, through the official Anthropic Java SDK. Low effort: a short post needs little thinking. */
-class ClaudeSdkCall(private val io: CoroutineDispatcher = Dispatchers.IO) : ClaudeCall {
+class ClaudeSdkCall(
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    /** Only for tests: a local fake server. Null is Anthropic's own address. */
+    private val baseUrl: String? = null,
+) : ClaudeCall {
     override suspend fun complete(apiKey: Secret, model: String, system: String, user: String): Outcome<String, WriterError> =
         withContext(io) {
-            val client = AnthropicOkHttpClient.builder().apiKey(apiKey.reveal()).timeout(Duration.ofSeconds(TIMEOUT_SECONDS)).build()
+            val builder = AnthropicOkHttpClient.builder().apiKey(apiKey.reveal()).timeout(Duration.ofSeconds(TIMEOUT_SECONDS))
+                .maxRetries(MAX_RETRIES)
+            // Always a fixed address: a setting in the environment never sends the key anywhere else (guardrail 11).
+            builder.baseUrl(baseUrl ?: ANTHROPIC_API)
+            val client = builder.build()
             try {
                 val params = MessageCreateParams.builder()
                     .model(model)
@@ -26,13 +34,24 @@ class ClaudeSdkCall(private val io: CoroutineDispatcher = Dispatchers.IO) : Clau
                     .addUserMessage(user)
                     .build()
                 val message = client.messages().create(params)
-                if (message.stopReason().orElse(null) == StopReason.REFUSAL) {
-                    return@withContext Outcome.Err(WriterError.Refused("Claude declined to write this post"))
-                }
                 val text = message.content().mapNotNull { it.text().orElse(null)?.text() }.joinToString("")
-                if (text.isBlank()) Outcome.Err(WriterError.BadAnswer("Claude sent no text")) else Outcome.Ok(text)
+                when {
+                    message.stopReason().orElse(
+                        null,
+                    ) == StopReason.REFUSAL -> Outcome.Err(WriterError.Refused("Claude declined to write this post"))
+                    message.stopReason().orElse(
+                        null,
+                    ) == StopReason.MAX_TOKENS -> Outcome.Err(WriterError.BadAnswer("Claude's answer was cut off"))
+                    text.isBlank() -> Outcome.Err(WriterError.BadAnswer("Claude sent no text"))
+                    else -> Outcome.Ok(text)
+                }
             } catch (e: AnthropicException) {
                 // The kind only: an exception message could carry a request detail.
+                Outcome.Err(WriterError.Unreachable("Claude: ${e::class.simpleName}"))
+            } catch (
+                @Suppress("TooGenericExceptionCaught") e: RuntimeException,
+            ) {
+                // Anything else is still a typed error, never an exception across the module, and still the kind only.
                 Outcome.Err(WriterError.Unreachable("Claude: ${e::class.simpleName}"))
             } finally {
                 client.close()
@@ -42,5 +61,7 @@ class ClaudeSdkCall(private val io: CoroutineDispatcher = Dispatchers.IO) : Clau
     private companion object {
         const val MAX_TOKENS = 4_000L
         const val TIMEOUT_SECONDS = 90L
+        const val MAX_RETRIES = 1
+        const val ANTHROPIC_API = "https://api.anthropic.com"
     }
 }

@@ -124,6 +124,37 @@ class LanguageServiceTest {
     }
 
     @Test
+    fun `a forced recheck keeps the owner's answer and refreshes only the totals`(): Unit = withKit {
+        val g = group()
+        service.setByOwner(g, "es", "owner")
+        helper.answer = { _, _ -> Outcome.Ok(totals("pt" to 90, "es" to 80, unclear = 30)) }
+        val after = (service.check(g, "system", force = true) as Outcome.Ok).value
+        assertEquals("es" to LanguageSource.OWNER, after.language to after.source)
+        assertEquals(mapOf("pt" to 90, "es" to 80), after.totals)
+    }
+
+    @Test
+    fun `an admin language the admin no longer names is read again`(): Unit = withKit {
+        val g = group(adminLanguages = setOf("ar"))
+        service.check(g, "system")
+        assertEquals(emptyList(), service.due())
+        val record = PermissionRecord(
+            PermissionStatus.ALLOWED,
+            "@admin",
+            clock.instant().minusSeconds(30),
+            "New screenshot",
+            "Top-ups",
+            clock.instant().plus(Duration.ofDays(30)),
+            RuleSet(maxPostsPerWeek = 2),
+        )
+        db.destinations.recordPermission(g, record, "owner")
+        assertEquals(listOf(g), service.due())
+        val read = (service.check(g, "system") as Outcome.Ok).value
+        assertEquals("pt" to LanguageSource.DETECTED, read.language to read.source)
+        assertEquals(1, sampler.reads)
+    }
+
+    @Test
     fun `a detected language is checked again after a month, not before`(): Unit = withKit {
         val g = group()
         service.check(g, "system")

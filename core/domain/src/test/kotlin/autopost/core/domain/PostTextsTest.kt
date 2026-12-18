@@ -36,6 +36,77 @@ class PostTextsTest {
     }
 
     @Test
+    fun `typed prices the review found are caught, each in its language`() {
+        val cases = mapOf(
+            "zh" to listOf("只要1.50美元", "五元", "两美元", "十块"),
+            "ru" to listOf("Всего 5 долларов", "за 2 доллара", "99 центов"),
+            "ar" to listOf("فقط 10 دولارات", "5 دولار", "٥ دولارات"),
+            "vi" to listOf("Giá 100.000đ", "chỉ 50k", "1,5 đô", "2 đô la"),
+            "fil" to listOf("50 piso lang", "2 dolyar"),
+            "sw" to listOf("dola 2 tu", "shilingi 500 KSh"),
+            "zu" to listOf("amadola 2", "R99 kuphela"),
+            "pt" to listOf("por 1 real", "50 centavos"),
+            "es" to listOf("50 centavos", "3 dólares"),
+            "en" to listOf("99 cents", "1.50 US dollars", "＄5", "R 49"),
+        )
+        cases.forEach { (language, texts) ->
+            texts.forEach {
+                val found = DraftCheck.check("$it {price}", goodBack, DraftContext(false, language = language))
+                assertTrue(found.any { p -> p is DraftProblem.TypedPrice }, "not caught ($language): $it")
+            }
+        }
+        assertTrue(problems(back = "Coins for 99 cents {price}").any { it is DraftProblem.TypedPrice })
+    }
+
+    @Test
+    fun `pack sizes, game names and kept terms are not prices or claims`() {
+        val ok = listOf(
+            "500 Diamonds for {price}",
+            "12 months of Gemini for {price}",
+            "x2 XP for {price}",
+            "Season 5 pass for {price}",
+            "1000 UC for {price}",
+            "Top up 100元宝 for {price}",
+        )
+        ok.forEach { assertEquals(emptyList(), problems(it, it), it) }
+        val freeFire = DraftContext(false, protectedTerms = listOf("Free Fire Diamonds"))
+        assertEquals(emptyList(), DraftCheck.check("520 Free Fire Diamonds por {price}", "520 Free Fire Diamonds for {price}", freeFire))
+        val r6 = DraftContext(false, protectedTerms = listOf("R6 Credits"), language = "en")
+        assertEquals(emptyList(), DraftCheck.check("1200 R6 Credits for {price}", "1200 R6 Credits for {price}", r6))
+        // A false claim outside the protected name is still caught.
+        assertTrue(
+            DraftCheck.check("Free Fire Diamonds {price}", "Free Fire Diamonds, free gift {price}", freeFire).any {
+                it is DraftProblem.FalseClaim
+            },
+        )
+        // A "name" that types a price protects nothing.
+        val pricedTitle = DraftContext(false, protectedTerms = listOf("Coins \$5"))
+        assertTrue(DraftCheck.check("Coins \$5 {price}", "Coins \$5 {price}", pricedTitle).any { it is DraftProblem.TypedPrice })
+        // "50k" is money only in Vietnamese.
+        assertEquals(emptyList(), problems("50k players love it, {price}", "50k players love it, {price}"))
+    }
+
+    @Test
+    fun `the price is stated once and placeholders are whole`() {
+        assertTrue(problems("{price} now {price}").any { it is DraftProblem.PriceMoreThanOnce })
+        assertTrue(DraftProblem.BrokenPlaceholder in problems("Coins {{price}}"))
+        assertTrue(DraftProblem.BrokenPlaceholder in problems("Coins { price } {price}"))
+    }
+
+    @Test
+    fun `typed links the review found are caught`() {
+        listOf(
+            "bit.ly/abc", "shop.vn", "garena.ph", "example.co", "x.xyz", "discord.gg/abc", "telegram.dog/shop",
+            "tg://resolve?domain=shopbot",
+            "＠shopbot", "@ shopbot", "my.shop.abc/buy",
+        ).forEach { assertTrue(problems("Buy for {price} at $it").any { p -> p is DraftProblem.TypedLink }, it) }
+        assertTrue(problems(back = "Coins for {price} at shop.vn").any { it is DraftProblem.TypedLink })
+        listOf("Version 2.0 for {price}", "Coins, e.g. 500, for {price}", "Ready. Set. Go! {price}").forEach {
+            assertTrue(problems(it, it).none { p -> p is DraftProblem.TypedLink }, it)
+        }
+    }
+
+    @Test
     fun `the price placeholder is required and unknown placeholders are refused`() {
         assertTrue(DraftProblem.NoPricePlaceholder in problems("Top up 500 Diamonds now. Message us."))
         assertTrue(problems("{price} {discount}").any { it is DraftProblem.UnknownPlaceholder })

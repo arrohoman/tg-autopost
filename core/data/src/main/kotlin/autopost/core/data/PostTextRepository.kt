@@ -56,6 +56,9 @@ sealed interface DecideResult {
     data class AlreadyDecided(val state: PostTextState) : DecideResult
 
     data object NotFound : DecideResult
+
+    /** The product's words changed after this text was written: it is retired, never approved (guardrail 14). */
+    data object OutOfDate : DecideResult
 }
 
 /** Post texts, glossaries and group languages (PLAN.md Sprint 7). */
@@ -66,7 +69,7 @@ class PostTextRepository(private val db: AutopostDatabase, private val clock: Cl
     fun saveDraft(new: NewPostText, actor: String): PostText = DbLock.run {
         db.transactionWithResult {
             q.liveTexts(new.productId, new.language).executeAsList().filter { it.state == PostTextState.DRAFT.name }
-                .forEach { q.retire(it.id) }
+                .forEach(::retireRow)
             val version = q.nextVersion(new.productId, new.language).executeAsOne()
             q.insertText(new.productId, new.language, version, new.text, new.backTranslation, new.contentHash, new.writer, clock.millis())
             val id = q.lastInsertedId().executeAsOne()
@@ -82,10 +85,15 @@ class PostTextRepository(private val db: AutopostDatabase, private val clock: Cl
             val from = PostTextState.valueOf(row.state)
             val to = if (approve) PostTextState.APPROVED else PostTextState.REJECTED
             if (!PostTextStates.machine.canMove(from, to)) return@transactionWithResult DecideResult.AlreadyDecided(from)
+            if (approve && row.content_hash != currentHash(row.product_id)) {
+                retireRow(row)
+                audit.append(actor, "post_text.out_of_date", "product:${row.product_id}", "${row.language} v${row.version}")
+                return@transactionWithResult DecideResult.OutOfDate
+            }
             if (approve) {
                 // One approved text per product and language: the one it replaces is retired.
                 q.liveTexts(row.product_id, row.language).executeAsList().filter { it.state == PostTextState.APPROVED.name }
-                    .forEach { q.retire(it.id) }
+                    .forEach(::retireRow)
             }
             q.setState(to.name, actor, clock.millis(), id)
             audit.append(actor, "post_text.${to.name.lowercase()}", "product:${row.product_id}", "${row.language} v${row.version}")
@@ -101,7 +109,7 @@ class PostTextRepository(private val db: AutopostDatabase, private val clock: Cl
         db.transactionWithResult {
             val stale = q.textsFor(productId).executeAsList()
                 .filter { it.state != PostTextState.RETIRED.name && it.content_hash != contentHash }
-            stale.forEach { q.retire(it.id) }
+            stale.forEach(::retireRow)
             val languages = stale.map { it.language }.toSortedSet()
             if (languages.isNotEmpty()) {
                 audit.append(
@@ -119,8 +127,11 @@ class PostTextRepository(private val db: AutopostDatabase, private val clock: Cl
         q.currentText(productId, language).executeAsOneOrNull()?.let(::text)
     }
 
+    /** The approved words for the product as it is now. Words approved for older product details do not count. */
     fun approved(productId: Long, language: String): PostText? = DbLock.run {
-        q.liveTexts(productId, language).executeAsList().lastOrNull { it.state == PostTextState.APPROVED.name }?.let(::text)
+        val hash = currentHash(productId)
+        q.liveTexts(productId, language).executeAsList()
+            .lastOrNull { it.state == PostTextState.APPROVED.name && it.content_hash == hash }?.let(::text)
     }
 
     fun all(productId: Long): List<PostText> = DbLock.run { q.textsFor(productId).executeAsList().map(::text) }
@@ -173,6 +184,15 @@ class PostTextRepository(private val db: AutopostDatabase, private val clock: Cl
             val what = value.language?.let { "$it (${value.source?.name?.lowercase()})" } ?: "ask the owner: ${value.askReason}"
             audit.append(actor, "community.language", "community:${value.communityId}", what)
         }
+    }
+
+    private fun currentHash(productId: Long): String? = db.productQueries.productById(productId).executeAsOneOrNull()?.content_hash
+
+    /** Every retirement goes through the table: no move happens that the table does not allow. */
+    private fun retireRow(row: TextRow) {
+        val from = PostTextState.valueOf(row.state)
+        check(PostTextStates.machine.canMove(from, PostTextState.RETIRED)) { "post text ${row.id} cannot move from $from to RETIRED" }
+        q.retire(row.id)
     }
 
     private fun text(r: TextRow) = PostText(
