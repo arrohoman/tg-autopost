@@ -1,5 +1,7 @@
-// Rotating logs and the redacted support bundle (Sprint 1).
+// Rotating logs and the redacted support bundle.
 dependencies {
     implementation(project(":core:domain"))
-    implementation(project(":core:secrets"))
+    api(project(":core:secrets"))
+
+    testImplementation(project(":testing"))
 }

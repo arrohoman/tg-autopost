@@ -33,6 +33,22 @@ The app takes an OS file lock on `instance.lock` in its data folder. A second la
 file into `signals/` and exits; the first copy restores its window and comes to the front. No network
 port is opened.
 
+## Data folder
+
+Everything lives under `%LOCALAPPDATA%\autopost-dev` (dev) or `%LOCALAPPDATA%\autopost` (release):
+
+| Folder | What | Protection |
+|---|---|---|
+| `secrets/` | One `.sealed` file per secret (database key, later tokens) | Windows DPAPI, current user |
+| `data/autopost.db` | The app database | SQLCipher v4, random 256-bit key from `secrets/` |
+| `backups/` | Copy of the database before each migration | Same encryption as the database |
+| `logs/` | `app.log`, `helper.log`, `tdlib.log`, 10 MB x 5 each | Redacted: secrets, tokens, keys, phone numbers |
+
+The database only opens with the key in `secrets/`, which only this Windows user on this PC can unseal.
+If the key is missing the app stops and changes nothing; it never makes a new key for an existing database.
+
+`autopost.exe --self-check` starts the services on a temporary folder without a window and exits 0 or 1.
+
 ## Layout
 
 See the repository layout in `CLAUDE.md`. Every module has a README naming the sprint that fills it.

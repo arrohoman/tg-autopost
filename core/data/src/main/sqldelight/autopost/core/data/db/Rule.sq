@@ -1,0 +1,16 @@
+-- One rule value for a community, or a preset when community_id is NULL (rules engine: Sprint 4).
+CREATE TABLE rule (
+    id INTEGER NOT NULL PRIMARY KEY,
+    community_id INTEGER REFERENCES community(id),
+    preset_name TEXT,
+    rule_key TEXT NOT NULL,
+    rule_value TEXT NOT NULL,
+    locked_by_admin INTEGER NOT NULL DEFAULT 0 CHECK (locked_by_admin IN (0, 1)),
+    created_at_ms INTEGER NOT NULL,
+    CHECK ((community_id IS NULL) <> (preset_name IS NULL))
+);
+
+CREATE INDEX rule_community ON rule(community_id);
+
+insert:
+INSERT INTO rule (community_id, preset_name, rule_key, rule_value, locked_by_admin, created_at_ms) VALUES (?, ?, ?, ?, ?, ?);

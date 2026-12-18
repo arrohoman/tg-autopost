@@ -44,6 +44,8 @@ compose.desktop {
 
         nativeDistributions {
             targetFormats(TargetFormat.Msi)
+            // From `suggestRuntimeModules`. java.sql is needed by the database driver.
+            modules("java.instrument", "java.sql", "jdk.unsupported")
             // Code name until the product name is decided. It must not contain "Telegram"
             // unless "Unofficial" comes first (Telegram API Terms 2.3 and 2.4).
             packageName = "autopost"

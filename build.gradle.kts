@@ -8,6 +8,7 @@ plugins {
     alias(libs.plugins.compose) apply false
     alias(libs.plugins.detekt) apply false
     alias(libs.plugins.ktlint) apply false
+    alias(libs.plugins.sqldelight) apply false
 }
 
 val catalog = libs
@@ -40,6 +41,8 @@ subprojects {
     tasks.withType<Detekt>().configureEach {
         // Detekt 1.23 runs on JDK 21 bytecode level at most.
         jvmTarget = "21"
+        // Generated code (SQLDelight) is not ours to lint.
+        exclude { it.file.invariantSeparatorsPath.contains("/build/") }
         reports {
             html.required.set(true)
             sarif.required.set(true)
@@ -56,6 +59,8 @@ subprojects {
         version.set(catalog.versions.ktlint.asProvider().get())
         ignoreFailures.set(false)
     }
+
+    // Generated code (SQLDelight) is skipped by the [**/build/**] section in .editorconfig.
 
     dependencies {
         "testImplementation"(platform(catalog.junit.bom))

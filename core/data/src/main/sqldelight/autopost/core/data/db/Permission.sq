@@ -1,0 +1,28 @@
+-- Who agreed to posts in a community, with proof and a review date (guardrail 1).
+-- Records are never edited: a change adds a new version.
+CREATE TABLE permission (
+    id INTEGER NOT NULL PRIMARY KEY,
+    community_id INTEGER NOT NULL REFERENCES community(id),
+    version INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('ALLOWED', 'NOT_ALLOWED')),
+    granted_by TEXT NOT NULL,
+    granted_at_ms INTEGER NOT NULL,
+    proof TEXT NOT NULL,
+    frequency TEXT NOT NULL,
+    content TEXT NOT NULL,
+    review_at_ms INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    UNIQUE (community_id, version)
+);
+
+CREATE TRIGGER permission_no_update BEFORE UPDATE ON permission
+BEGIN
+    SELECT RAISE(ABORT, 'permission records are versioned; add a new version instead');
+END;
+
+insert:
+INSERT INTO permission (community_id, version, status, granted_by, granted_at_ms, proof, frequency, content, review_at_ms, created_at_ms)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+latestForCommunity:
+SELECT * FROM permission WHERE community_id = ? ORDER BY version DESC LIMIT 1;

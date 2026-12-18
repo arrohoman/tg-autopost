@@ -18,3 +18,7 @@ indent_size = 2
 
 [*.{bat,cmd}]
 end_of_line = crlf
+
+# Generated code (SQLDelight) is not ours to format.
+[**/build/**]
+ktlint = disabled

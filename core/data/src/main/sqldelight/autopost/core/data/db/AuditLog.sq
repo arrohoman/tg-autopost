@@ -1,0 +1,28 @@
+-- Append-only record of who did what (guardrail 8). The triggers refuse every UPDATE and DELETE.
+CREATE TABLE audit_log (
+    id INTEGER NOT NULL PRIMARY KEY,
+    at_ms INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+
+CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
+
+CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
+
+append:
+INSERT INTO audit_log (at_ms, actor, action, subject, detail) VALUES (?, ?, ?, ?, ?);
+
+recent:
+SELECT * FROM audit_log ORDER BY id DESC LIMIT ?;
+
+count:
+SELECT count(*) FROM audit_log;

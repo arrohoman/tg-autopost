@@ -82,6 +82,13 @@ jobs:
       - name: Annotate failure
         if: failure()
         run: python .github/scripts/annotate_failure.py build.log
+      # The packaged app (with its trimmed Java runtime) must start: DPAPI key + encrypted database.
+      - name: Packaged app self-check
+        shell: pwsh
+        run: |
+          ./gradlew :app-desktop:createDistributable --console=plain
+          $p = Start-Process app-desktop/build/compose/binaries/main/app/autopost/autopost.exe -ArgumentList "--self-check" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Output "::error title=Self-check::Packaged app self-check failed with exit code $($p.ExitCode)"; exit 1 }
       # Dev-profile MSI (dry run forced). Unsigned until Sprint 15 adds signing.
       - name: Package MSI
         run: ./gradlew :app-desktop:packageMsi --console=plain

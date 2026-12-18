@@ -24,6 +24,10 @@ style:
     excludes: ['**/test/**', '**/Defaults.kt']
     ignorePropertyDeclaration: true
     ignoreCompanionObjectPropertyDeclaration: true
+  # Early exits read better than nested whens for error handling.
+  ReturnCount:
+    max: 4
+    excludeGuardClauses: true
   ForbiddenComment:
     active: false
   UnusedPrivateMember:

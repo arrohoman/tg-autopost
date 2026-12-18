@@ -1,0 +1,15 @@
+-- A buyer or admin contact. Stays on this PC and is deleted on request (guardrail 10).
+CREATE TABLE contact (
+    id INTEGER NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
+    telegram_username TEXT,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+insert:
+INSERT INTO contact (name, telegram_username, notes, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?);
+
+deleteById:
+DELETE FROM contact WHERE id = ?;

@@ -6,11 +6,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -20,12 +24,17 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import autopost.core.domain.BuildProfile
 import autopost.core.domain.DryRunPolicy
+import autopost.core.logging.LogChannel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import java.nio.file.Files
+import java.time.Clock
+import kotlin.system.exitProcess
 
-fun main() {
+fun main(args: Array<String>) {
+    if (SELF_CHECK_ARG in args) exitProcess(selfCheck())
     val profile = BuildProfile.parse(System.getProperty(BuildProfile.SYSTEM_PROPERTY))
     val dryRunForced = DryRunPolicy.isForced(profile, System.getenv())
     val baseDir = AppDirs.baseDir(
@@ -39,14 +48,62 @@ fun main() {
     when (val role = SingleInstance.acquire(baseDir) { activations.tryEmit(Unit) }) {
         // The first copy has been asked to come forward; this copy just ends.
         is InstanceRole.Secondary -> return
-        is InstanceRole.Primary -> role.use { runApp(profile, dryRunForced, activations.asSharedFlow()) { activations.tryEmit(Unit) } }
+        is InstanceRole.Primary -> role.use {
+            val paths = AppPaths(baseDir)
+            val startup = startUp(paths, Clock.systemUTC(), platformProtector())
+            val services = (startup as? StartupResult.Ready)?.services
+            services?.let { installCrashLogging(it) }
+            try {
+                runApp(AppLaunch(profile, dryRunForced, startup, paths), activations.asSharedFlow()) { activations.tryEmit(Unit) }
+            } finally {
+                services?.close()
+            }
+        }
     }
 }
 
-private fun runApp(profile: BuildProfile, dryRunForced: Boolean, activations: SharedFlow<Unit>, requestFocus: () -> Unit) {
+private const val SELF_CHECK_ARG = "--self-check"
+
+/**
+ * Starts the real services on a throwaway folder and stops, with no window: exit 0 when the
+ * packaged app can create its DPAPI key and open its encrypted database. CI runs this on the MSI build.
+ */
+private fun selfCheck(): Int {
+    val dir = Files.createTempDirectory("autopost-self-check")
+    return try {
+        when (val result = startUp(AppPaths(dir), Clock.systemUTC(), platformProtector())) {
+            is StartupResult.Ready -> {
+                result.services.close()
+                0
+            }
+            is StartupResult.Failed -> 1
+        }
+    } finally {
+        dir.toFile().deleteRecursively()
+    }
+}
+
+private fun installCrashLogging(services: AppServices) {
+    val crashLog = services.logs.logger(LogChannel.APP, "crash")
+    val previous = Thread.getDefaultUncaughtExceptionHandler()
+    Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+        crashLog.error("Uncaught error on thread ${thread.name}", error)
+        previous?.uncaughtException(thread, error)
+    }
+}
+
+/** What main() worked out before the UI starts. */
+private class AppLaunch(val profile: BuildProfile, val dryRunForced: Boolean, val startup: StartupResult, val paths: AppPaths)
+
+private fun runApp(launch: AppLaunch, activations: SharedFlow<Unit>, requestFocus: () -> Unit) {
+    val profile = launch.profile
+    val startup = launch.startup
     application(exitProcessOnExit = false) {
         val icon = remember { AppIcon() }
         val windowState = rememberWindowState(size = DpSize(960.dp, 640.dp))
+        val services = (startup as? StartupResult.Ready)?.services
+        var locked by remember { mutableStateOf(services?.pinLock?.isPinSet() == true) }
+        var pinSet by remember { mutableStateOf(services?.pinLock?.isPinSet() == true) }
 
         Tray(
             icon = icon,
@@ -54,6 +111,7 @@ private fun runApp(profile: BuildProfile, dryRunForced: Boolean, activations: Sh
             onAction = { requestFocus() },
             menu = {
                 Item(Strings["tray.open"], onClick = { requestFocus() })
+                if (pinSet) Item(Strings["lock.now"], onClick = { locked = true })
                 Item(Strings["tray.quit"], onClick = ::exitApplication)
             },
         )
@@ -71,14 +129,27 @@ private fun runApp(profile: BuildProfile, dryRunForced: Boolean, activations: Sh
                 }
             }
             MaterialTheme {
-                HomeScreen(profile = profile, dryRunForced = dryRunForced)
+                when {
+                    startup is StartupResult.Failed -> StartupErrorScreen(startup.messageKey, launch.paths.logs.toString())
+                    services == null -> Unit
+                    locked -> LockScreen(services.pinLock, services.io, onUnlocked = { locked = false })
+                    else -> HomeScreen(
+                        profile = profile,
+                        dryRunForced = launch.dryRunForced,
+                        services = services,
+                        pinSet = pinSet,
+                        onPinSaved = { pinSet = true },
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun HomeScreen(profile: BuildProfile, dryRunForced: Boolean) {
+private fun HomeScreen(profile: BuildProfile, dryRunForced: Boolean, services: AppServices, pinSet: Boolean, onPinSaved: () -> Unit) {
+    var showPinDialog by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
     Column(modifier = Modifier.fillMaxSize()) {
         if (dryRunForced) DryRunBanner(profile)
         Column(
@@ -87,6 +158,20 @@ private fun HomeScreen(profile: BuildProfile, dryRunForced: Boolean) {
         ) {
             Text(Strings["home.heading"], style = MaterialTheme.typography.headlineSmall)
             Text(Strings["home.body"], style = MaterialTheme.typography.bodyLarge)
+            OutlinedButton(onClick = { showPinDialog = true }) {
+                Text(if (pinSet) Strings["pin.change"] else Strings["pin.set"])
+            }
+            notice?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        }
+    }
+    if (showPinDialog) {
+        PinDialog(services.pinLock, services.io, changing = pinSet) { saved ->
+            showPinDialog = false
+            if (saved) {
+                services.log.info("App PIN saved")
+                notice = Strings["pin.dialog.done"]
+                onPinSaved()
+            }
         }
     }
 }

@@ -1,0 +1,103 @@
+-- Frozen copy of schema v1 (Sprint 1, before app_lock). Never edit: it stands for databases already made.
+CREATE TABLE account (
+    id INTEGER NOT NULL PRIMARY KEY,
+    label TEXT NOT NULL,
+    telegram_user_id INTEGER UNIQUE,
+    status TEXT NOT NULL DEFAULT 'NEW',
+    dry_run INTEGER NOT NULL DEFAULT 1 CHECK (dry_run IN (0, 1)),
+    session_folder TEXT NOT NULL UNIQUE,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE community (
+    id INTEGER NOT NULL PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES account(id),
+    chat_id INTEGER NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    username TEXT,
+    kind TEXT NOT NULL,
+    time_zone TEXT NOT NULL,
+    stage TEXT NOT NULL DEFAULT 'FOUND',
+    dry_run INTEGER NOT NULL DEFAULT 1 CHECK (dry_run IN (0, 1)),
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX community_account ON community(account_id);
+
+CREATE TABLE permission (
+    id INTEGER NOT NULL PRIMARY KEY,
+    community_id INTEGER NOT NULL REFERENCES community(id),
+    version INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('ALLOWED', 'NOT_ALLOWED')),
+    granted_by TEXT NOT NULL,
+    granted_at_ms INTEGER NOT NULL,
+    proof TEXT NOT NULL,
+    frequency TEXT NOT NULL,
+    content TEXT NOT NULL,
+    review_at_ms INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    UNIQUE (community_id, version)
+);
+
+CREATE TRIGGER permission_no_update BEFORE UPDATE ON permission
+BEGIN
+    SELECT RAISE(ABORT, 'permission records are versioned; add a new version instead');
+END;
+
+CREATE TABLE contact (
+    id INTEGER NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
+    telegram_username TEXT,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE rule (
+    id INTEGER NOT NULL PRIMARY KEY,
+    community_id INTEGER REFERENCES community(id),
+    preset_name TEXT,
+    rule_key TEXT NOT NULL,
+    rule_value TEXT NOT NULL,
+    locked_by_admin INTEGER NOT NULL DEFAULT 0 CHECK (locked_by_admin IN (0, 1)),
+    created_at_ms INTEGER NOT NULL,
+    CHECK ((community_id IS NULL) <> (preset_name IS NULL))
+);
+
+CREATE INDEX rule_community ON rule(community_id);
+
+CREATE TABLE team_member (
+    id INTEGER NOT NULL PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('OWNER', 'MODERATOR', 'STAFF')),
+    telegram_user_id INTEGER UNIQUE,
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE audit_log (
+    id INTEGER NOT NULL PRIMARY KEY,
+    at_ms INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+
+CREATE TRIGGER audit_log_no_update BEFORE UPDATE ON audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
+
+CREATE TRIGGER audit_log_no_delete BEFORE DELETE ON audit_log
+BEGIN
+    SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
+
+CREATE TABLE settings (
+    setting_key TEXT NOT NULL PRIMARY KEY,
+    setting_value TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);

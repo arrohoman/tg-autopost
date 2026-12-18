@@ -8,10 +8,10 @@ out/
 __pycache__/
 *.pyc
 .pytest_cache/
-# Never commit secrets or sessions
+# Never commit secrets or sessions (anchored to the root so core/secrets stays tracked)
 *.env
 .env*
-secrets/
+/secrets/
 tdlib-db/
 .venv/
 *.egg-info/

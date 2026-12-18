@@ -1,0 +1,13 @@
+-- Owner settings as key and value. Every change is written to the audit log in the same transaction.
+CREATE TABLE settings (
+    setting_key TEXT NOT NULL PRIMARY KEY,
+    setting_value TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);
+
+upsert:
+INSERT INTO settings (setting_key, setting_value, updated_at_ms) VALUES (?, ?, ?)
+ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at_ms = excluded.updated_at_ms;
+
+get:
+SELECT setting_value FROM settings WHERE setting_key = ?;

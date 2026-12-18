@@ -64,6 +64,18 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
 - **Modules:** `core/data`, `core/secrets`, `core/logging`, `core/domain`.
 - **Acceptance:** database file can't be opened without the key; secrets never appear in logs (redaction test); a migration from v1 to v2 runs and leaves a backup.
 - **Tests:** migration tests, redaction tests, append-only audit log test (update and delete refused).
+- **Done (2026-12-18, built on Opus 5.5):**
+  - [x] SQLDelight 2.4.1 over SQLCipher v4 (`io.github.willena:sqlite-jdbc`, SQLite3MultipleCiphers) with a raw 256-bit key; foreign keys on
+  - [x] First schema (v1): Account, Community, Permission (versioned, edits refused), Contact, Rule, Team member, Audit log, Settings
+  - [x] Schema v2 adds the app PIN lock (`migrations/1.sqm`); a frozen v1 fixture proves the upgrade
+  - [x] Migration runner: copies the (still encrypted) file to `backups/` first, migrates in one transaction, refuses a newer database
+  - [x] DPAPI `SecretStore` (one sealed file per secret, atomic writes), `Secret` with masked `toString`, `SecretName` registry, secret value registry
+  - [x] Rotating logs (10 MB x 5) for app, helper and TDLib; every line redacted (registered secrets, bot tokens, API keys, long hex, `name=value` secrets, phone numbers)
+  - [x] App PIN lock: 6 to 12 digits, PBKDF2-SHA256 hash, wait doubling after 4 wrong tries (survives restart), lock screen, set/change dialog, Lock now in the tray, audit rows
+  - [x] Injected `Clock` everywhere, times stored as UTC epoch milliseconds; startup logs migrations; crash handler logs redacted stack traces
+  - [x] Packaged app self-check (`--self-check`) run by the Windows CI job; runtime modules fixed for the database driver
+  - [x] Acceptance: the database cannot be opened without the key (no key and wrong key both refused, no plain header on disk); redaction tests show no secret in logs; v1 to v2 migration runs, keeps data and leaves an encrypted backup
+  - [x] Tests: migration (upgrade, same schema as a new database, newer refused), redaction, append-only audit log (update and delete refused), secret store (DPAPI on Windows), PIN lock, startup
 
 ---
 

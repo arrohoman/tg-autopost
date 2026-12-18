@@ -1,0 +1,158 @@
+package autopost.desktop
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import autopost.core.data.PinLock
+import autopost.core.data.SetPinResult
+import autopost.core.data.UnlockResult
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+/** Shown at start (when a PIN is set) and after Lock now. */
+@Composable
+fun LockScreen(pinLock: PinLock, io: CoroutineDispatcher, onUnlocked: () -> Unit) {
+    var pin by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun submit() {
+        if (busy || pin.isEmpty()) return
+        busy = true
+        val attempt = pin.toCharArray()
+        pin = ""
+        scope.launch {
+            // PIN hashing is deliberately slow; keep it off the UI thread.
+            val result = withContext(io) { pinLock.unlock(attempt).also { attempt.fill(' ') } }
+            busy = false
+            when (result) {
+                UnlockResult.Unlocked, UnlockResult.NoPinSet -> onUnlocked()
+                is UnlockResult.WrongPin -> message = wrongPinMessage(result.triesBeforeWait)
+                is UnlockResult.MustWait -> message = Strings.format("lock.wait", localTime(result.until))
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.width(320.dp)) {
+            Text(Strings["lock.title"], style = MaterialTheme.typography.headlineSmall)
+            Text(Strings["lock.prompt"])
+            PinField(Strings["lock.pin"], pin, onChange = { pin = it }, onDone = ::submit)
+            Button(onClick = ::submit, enabled = !busy && pin.isNotEmpty()) {
+                Text(if (busy) Strings["lock.checking"] else Strings["lock.unlock"])
+            }
+            message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+    }
+}
+
+/** Set a first PIN, or change it (which needs the current one). */
+@Composable
+fun PinDialog(pinLock: PinLock, io: CoroutineDispatcher, changing: Boolean, onClose: (saved: Boolean) -> Unit) {
+    var current by remember { mutableStateOf("") }
+    var first by remember { mutableStateOf("") }
+    var second by remember { mutableStateOf("") }
+    var message by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    fun save() {
+        if (busy) return
+        if (first != second) {
+            message = Strings["pin.dialog.mismatch"]
+            return
+        }
+        busy = true
+        val newPin = first.toCharArray()
+        val currentPin = current.takeIf { changing }?.toCharArray()
+        scope.launch {
+            val result = withContext(io) {
+                pinLock.setPin(newPin, currentPin).also {
+                    newPin.fill(' ')
+                    currentPin?.fill(' ')
+                }
+            }
+            busy = false
+            when (result) {
+                SetPinResult.Done -> onClose(true)
+                is SetPinResult.Refused -> message = Strings["pin.problem.${result.problem.name}"]
+                is SetPinResult.CurrentPinWrong -> message = when (val u = result.unlock) {
+                    is UnlockResult.MustWait -> Strings.format("lock.wait", localTime(u.until))
+                    else -> Strings["pin.current.wrong"]
+                }
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { onClose(false) },
+        title = { Text(if (changing) Strings["pin.dialog.title.change"] else Strings["pin.dialog.title.set"]) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (changing) PinField(Strings["pin.dialog.current"], current, { current = it }, onDone = {})
+                PinField(Strings["pin.dialog.new"], first, { first = it }, onDone = {})
+                PinField(Strings["pin.dialog.repeat"], second, { second = it }, onDone = ::save)
+                message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = { Button(onClick = ::save, enabled = !busy && first.isNotEmpty()) { Text(Strings["pin.dialog.save"]) } },
+        dismissButton = { TextButton(onClick = { onClose(false) }) { Text(Strings["pin.dialog.cancel"]) } },
+    )
+}
+
+@Composable
+fun StartupErrorScreen(messageKey: String, logsDir: String) {
+    Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(Strings["startup.title"], style = MaterialTheme.typography.headlineSmall)
+        Text(Strings[messageKey], style = MaterialTheme.typography.bodyLarge)
+        Text(Strings.format("startup.logs", logsDir), style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun PinField(label: String, value: String, onChange: (String) -> Unit, onDone: () -> Unit) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = { text -> onChange(text.filter { it.isDigit() }.take(MAX_PIN_INPUT)) },
+        label = { Text(label) },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { onDone() }),
+    )
+}
+
+private fun wrongPinMessage(triesBeforeWait: Int): String =
+    if (triesBeforeWait > 0) Strings.format("lock.wrong.some", triesBeforeWait) else Strings["lock.wrong.last"]
+
+// Display only: shows the wait in the PC's own time. Logic stays in UTC.
+private fun localTime(instant: Instant): String = TIME.format(instant.atZone(ZoneId.systemDefault()))
+
+private val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+private const val MAX_PIN_INPUT = 12
