@@ -2,6 +2,7 @@ package autopost.pipeline
 
 import autopost.core.data.CatalogSource
 import autopost.core.data.HistoryKind
+import autopost.core.domain.CheckResult
 import autopost.core.domain.Money
 import autopost.core.domain.Outcome
 import autopost.core.domain.ProductListing
@@ -86,7 +87,8 @@ class ProductCheckerTest {
     fun `a page that reads as empty counts every product as not found (the empty-page guard is v1_1 work)`(): Unit = withKit {
         run()
         helper.answer = { _, _ -> okPage() }
-        repeat(2) { run() }
+        assertEquals("the page loaded but showed no products", run().warning)
+        run()
         assertEquals(ProductState.ACTIVE, only().state)
         run()
         assertEquals(ProductState.DELISTED, only().state)
@@ -369,5 +371,19 @@ class ProductCheckerTest {
         assertTrue(after.all { it.externalId.startsWith("new-") && it.state == ProductState.ACTIVE }, "$after")
         assertEquals(before, after.associate { it.title to it.id })
         assertTrue(after.all { p -> db.repo.history(p.id).any { it.kind == HistoryKind.ID_CHANGED } })
+    }
+
+    @Test
+    fun `a load that runs again after a crash counts not found only once`(): Unit = withKit {
+        helper.answer = { _, _ -> okPage(item("a"), item("b", title = "B")) }
+        run()
+        val b = db.repo.productFor(source.id, "b")!!
+        // Load 2 counted "b" as not found, then the app stopped before saving the load. The same load runs again.
+        db.repo.applyCheck(b.id, CheckResult.NotFound, inLoad = 2)
+        helper.answer = { _, _ -> okPage(item("a")) }
+        run()
+        assertEquals(1, db.repo.product(b.id)?.counters?.notFoundLoads)
+        run()
+        assertEquals(2, db.repo.product(b.id)?.counters?.notFoundLoads)
     }
 }

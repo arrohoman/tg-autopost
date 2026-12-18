@@ -1,6 +1,8 @@
 package autopost.core.domain
 
+import autopost.core.domain.kit.Ceiling
 import autopost.core.domain.kit.StateMachine
+import autopost.core.domain.kit.Strictness
 import java.time.Duration
 import java.time.Instant
 
@@ -132,6 +134,28 @@ enum class DestinationPauseReason {
     REVIEW_DUE,
     NOT_ALLOWED,
     NOT_A_MEMBER,
+}
+
+/**
+ * How a destination's pause reason changes when another pause arrives, on the kit's strictest-wins ranking: a more
+ * serious reason replaces a weaker one, never the other way, and on equal strength the reason in place stays.
+ * Strongest first: not allowed, not a member, review due, paused by the owner, waiting for permission.
+ */
+object DestinationPauses {
+    private val ranking = Strictness.rankedAll(
+        DestinationPauseReason.entries,
+        listOf(
+            setOf(DestinationPauseReason.NOT_ALLOWED),
+            setOf(DestinationPauseReason.NOT_A_MEMBER),
+            setOf(DestinationPauseReason.REVIEW_DUE),
+            setOf(DestinationPauseReason.OWNER),
+            setOf(DestinationPauseReason.AWAITING_PERMISSION),
+        ),
+    )
+
+    /** The reason a destination is paused for after [requested] arrives (null [current] = running). */
+    fun after(current: DestinationPauseReason?, requested: DestinationPauseReason): DestinationPauseReason =
+        checkNotNull(Ceiling.merge(current, requested, ranking))
 }
 
 sealed interface DestinationResume {

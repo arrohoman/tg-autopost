@@ -1,6 +1,8 @@
 package autopost.core.domain
 
+import autopost.core.domain.kit.Ceiling
 import autopost.core.domain.kit.StateMachine
+import autopost.core.domain.kit.Strictness
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -89,14 +91,21 @@ enum class PauseReason {
  * stays. Only a person leaves the paused state (resume), and never while the account conflicts with another.
  */
 object PauseTransitions {
-    /** Weakest first. The two account conflicts rank above all of these, equal to each other. */
-    private val weakestFirst = listOf(PauseReason.OWNER, PauseReason.SESSION_ENDED, PauseReason.LOW_HEALTH, PauseReason.WARNING)
+    /** Strongest first, on the kit's strictest-wins ranking. The two account conflicts are equally strong. */
+    private val strongestFirst = listOf(
+        setOf(PauseReason.DUPLICATE_ACCOUNT, PauseReason.DIFFERENT_USER),
+        setOf(PauseReason.WARNING),
+        setOf(PauseReason.LOW_HEALTH),
+        setOf(PauseReason.SESSION_ENDED),
+        setOf(PauseReason.OWNER),
+    )
+    private val ranking = Strictness.rankedAll(PauseReason.entries, strongestFirst)
 
-    fun strength(reason: PauseReason): Int = if (isAccountConflict(reason)) weakestFirst.size else weakestFirst.indexOf(reason)
+    /** Higher is stronger. Equal for the two account conflicts. */
+    fun strength(reason: PauseReason): Int = strongestFirst.size - strongestFirst.indexOfFirst { reason in it }
 
     /** The reason the account is paused for after a pause is requested, given how it was paused before (null = running). */
-    fun after(current: PauseReason?, requested: PauseReason): PauseReason =
-        if (current == null || strength(requested) > strength(current)) requested else current
+    fun after(current: PauseReason?, requested: PauseReason): PauseReason = checkNotNull(Ceiling.merge(current, requested, ranking))
 
     /** The slot and the Telegram account it signed in as do not match. Resume does not help; the slot has to be removed. */
     fun isAccountConflict(reason: PauseReason): Boolean = reason == PauseReason.DUPLICATE_ACCOUNT || reason == PauseReason.DIFFERENT_USER

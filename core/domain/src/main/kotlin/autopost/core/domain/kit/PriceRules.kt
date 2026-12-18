@@ -2,6 +2,7 @@ package autopost.core.domain.kit
 
 import autopost.core.domain.Defaults
 import autopost.core.domain.Money
+import autopost.core.domain.PriceText
 import java.time.Duration
 import java.time.Instant
 
@@ -27,9 +28,17 @@ object PriceRules {
         return change * PERCENT_BASE >= confirmed.minor * percent
     }
 
-    private const val CURRENCY = "(?:[$€£₹৳₨]|(?<![A-Za-z])[A-Z]{3}(?![A-Za-z]))"
+    // A currency sign, a known code, or a currency word in English or a launch language, next to any digit
+    // (ASCII or native: "৳৫০০", "₹५००", "۵۰۰ روپے"). Over-matching is fine here: a post text has no business with either.
+    private const val SIGN = "[$€£₹৳₨¥₩₽₺₦₱]"
+    private const val WORDS = "dollars?|euros?|pounds?|rupees?|taka|tk|rs\\.?|টাকা|রুপি|रुपये|रुपए|रु\\.?|روپے|روپیہ|ریال|درهم|دينار|جنيه"
+    private val CODES = PriceText.CODES.joinToString("|")
+
+    // Codes only in capitals ("TRY 3" is lira, "try 3 packs" is not); the common ones and the words in any case.
+    private val CURRENCY = "(?:$SIGN|(?<![\\p{L}])(?:(?-i:$CODES)|usd|eur|gbp|inr|bdt|pkr|$WORDS)(?![\\p{L}]))"
     private const val GAP = "[ \\u00a0\\u202f]?"
-    private val currencyNextToDigit = Regex("$CURRENCY$GAP[0-9]|[0-9]$GAP$CURRENCY")
+    private const val DIGIT = "\\p{Nd}"
+    private val currencyNextToDigit = Regex("$CURRENCY$GAP$DIGIT|$DIGIT$GAP$CURRENCY", RegexOption.IGNORE_CASE)
 
     /**
      * Post text never carries a typed price: prices are the `{price}` placeholder, filled at send time (CLAUDE.md
@@ -41,12 +50,14 @@ object PriceRules {
     data class PricePoint(val at: Instant, val price: Money)
 
     /**
-     * A "was" price is honest only if it equals the lowest real price in the [WAS_PRICE_WINDOW] before [now], in the
-     * same currency. No history in the window means no "was" price may be shown.
+     * A "was" price is honest only if it is above the [offer] price and equals the lowest real price in the
+     * [WAS_PRICE_WINDOW] before the offer starts ([offerStart]), in the same currency. Prices during the offer do not
+     * count, and no history in the window means no "was" price may be shown.
      */
-    fun isHonestWasPrice(was: Money, history: List<PricePoint>, now: Instant): Boolean {
-        val from = now.minus(WAS_PRICE_WINDOW)
-        val lowest = history.filter { !it.at.isBefore(from) && !it.at.isAfter(now) && it.price.currency == was.currency }
+    fun isHonestWasPrice(was: Money, offer: Money, offerStart: Instant, history: List<PricePoint>): Boolean {
+        if (was.currency != offer.currency || was.minor <= offer.minor) return false
+        val from = offerStart.minus(WAS_PRICE_WINDOW)
+        val lowest = history.filter { !it.at.isBefore(from) && it.at.isBefore(offerStart) && it.price.currency == was.currency }
             .minOfOrNull { it.price.minor } ?: return false
         return was.minor == lowest
     }

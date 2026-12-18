@@ -20,9 +20,30 @@ fun interface Strictness<T> {
         /** A set of allowed things (post types, days): only what both allow. */
         fun <E> allowedByBoth(): Strictness<Set<E>> = Strictness { a, b -> a intersect b }
 
-        /** An ordered choice: the value nearer the front of [strictestFirst] wins. */
-        fun <E> ranked(vararg strictestFirst: E): Strictness<E> =
-            Strictness { a, b -> if (strictestFirst.indexOf(a) <= strictestFirst.indexOf(b)) a else b }
+        /** An ordered choice: the value nearer the front of [strictestFirst] wins. A value not listed is refused. */
+        fun <E> ranked(vararg strictestFirst: E): Strictness<E> = rankedGroups(strictestFirst.map { setOf(it) })
+
+        /**
+         * An ordered choice where some values are equally strict: the value in the group nearer the front wins, and on equal
+         * strictness the first value given (the one already in place) stays. A value in no group is refused, so a value
+         * added later can never win by being forgotten (guardrail 2).
+         */
+        fun <E> rankedGroups(strictestFirst: List<Set<E>>): Strictness<E> {
+            val rank = strictestFirst.flatMapIndexed { i, group -> group.map { it to i } }.toMap()
+            require(rank.size == strictestFirst.sumOf { it.size }) { "a value is in two groups" }
+            return Strictness { a, b ->
+                val ra = requireNotNull(rank[a]) { "$a is not ranked" }
+                val rb = requireNotNull(rank[b]) { "$b is not ranked" }
+                if (ra <= rb) a else b
+            }
+        }
+
+        /** The same, for an enum: every entry of [all] must be ranked, checked when the ranking is built. */
+        fun <E : Enum<E>> rankedAll(all: List<E>, strictestFirst: List<Set<E>>): Strictness<E> {
+            val missing = all.toSet() - strictestFirst.flatten().toSet()
+            require(missing.isEmpty()) { "not ranked: $missing" }
+            return rankedGroups(strictestFirst)
+        }
     }
 }
 

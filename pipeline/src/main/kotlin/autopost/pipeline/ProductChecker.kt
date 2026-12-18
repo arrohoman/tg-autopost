@@ -16,6 +16,8 @@ data class CheckReport(
     val duplicates: Int = 0,
     val notFound: Int = 0,
     val failed: String? = null,
+    /** Something the owner should hear about even though the load counted (a page that suddenly shows no products). */
+    val warning: String? = null,
 )
 
 /** One way to check one listed source: a website or feed through the helper, or a channel through its account. */
@@ -64,11 +66,13 @@ class ProductChecker(private val repo: ProductRepository, private val sources: P
         var report = ingestAll(source, load, loadNumber)
         if (source.kind != SourceKind.FEED) {
             repo.products(source.id).filter { it.externalId !in seen && it.state != ProductState.ARCHIVED }.forEach {
-                repo.applyCheck(it.id, CheckResult.NotFound)
+                repo.applyCheck(it.id, CheckResult.NotFound, inLoad = loadNumber)
                 report = report.copy(notFound = report.notFound + 1)
             }
         }
         sources.acceptGoodLoad(source.id, load.etag, load.lastModified)
+        // The empty-page guard is v1.1 work, but the owner is at least told when a page that had products shows none.
+        if (load.items.isEmpty() && report.notFound > 0) report = report.copy(warning = "the page loaded but showed no products")
         return report
     }
 

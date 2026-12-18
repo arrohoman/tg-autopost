@@ -5,6 +5,7 @@ import autopost.core.data.CatalogSource
 import autopost.core.data.ProductRepository
 import autopost.core.data.ProductSources
 import autopost.core.domain.CheckSchedule
+import autopost.core.domain.FailedCheckAlerts
 import autopost.core.domain.SourceKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -19,6 +20,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import java.time.Clock
 import java.time.Duration
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.coroutineContext
 
@@ -54,13 +56,30 @@ class SiteGate(
     }
 }
 
-/** The hook Sprint 9's approval bot plugs into: products whose checks have failed for 24 hours. */
+/** The hook Sprint 9's approval bot plugs into: products whose checks have failed for 24 hours, and source warnings. */
 fun interface FailedCheckAlertSink {
     fun alert(products: List<CatalogProduct>)
+
+    /** A source needs a look (a page that suddenly shows no products). At most once a day per source. */
+    fun sourceWarning(source: CatalogSource, message: String) = Unit
 }
 
-/** Once a day per product, tells the sink about products with no good load for 24 hours. */
-class FailedCheckMonitor(private val repo: ProductRepository, private val sink: FailedCheckAlertSink) {
+/** Once a day per product, tells the sink about products with no good load for 24 hours; once a day per source, warnings. */
+class FailedCheckMonitor(
+    private val repo: ProductRepository,
+    private val sink: FailedCheckAlertSink,
+    private val clock: Clock = Clock.systemUTC(),
+) {
+    private val warned = ConcurrentHashMap<Long, Instant>()
+
+    fun warn(source: CatalogSource, message: String) {
+        val now = clock.instant()
+        val last = warned[source.id]
+        if (last != null && Duration.between(last, now) < FailedCheckAlerts.AFTER) return
+        warned[source.id] = now
+        sink.sourceWarning(source, message)
+    }
+
     fun tick(): Int {
         val due = repo.dueForFailedCheckAlert()
         if (due.isEmpty()) return 0
@@ -91,6 +110,7 @@ class CheckRunner(
         if (!inFlight.add(source.id)) return CheckReport(failed = "the previous check of this source is still running")
         return try {
             val report = gate.run(source.host) { check.check(source) }
+            report.warning?.let { monitor?.warn(source, it) }
             monitor?.tick()
             report
         } catch (e: CancellationException) {

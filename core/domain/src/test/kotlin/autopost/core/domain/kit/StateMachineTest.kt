@@ -2,9 +2,15 @@ package autopost.core.domain.kit
 
 import autopost.core.domain.AccountStatus
 import autopost.core.domain.AccountStatusTransitions
+import autopost.core.domain.CheckCounters
+import autopost.core.domain.CheckResult
 import autopost.core.domain.CommunityStage
 import autopost.core.domain.CommunityStages
 import autopost.core.domain.Outcome
+import autopost.core.domain.ProductListing
+import autopost.core.domain.ProductState
+import autopost.core.domain.ProductTrack
+import autopost.core.domain.ProductTransitions
 import autopost.core.domain.SignInStep
 import autopost.core.domain.SignInTransitions
 import autopost.core.domain.StageMove
@@ -48,6 +54,7 @@ class StateMachineTest {
 
     @Test
     fun `a table with a move twice, a move to itself, a blank reason or a bad limit is refused`() {
+        assertFailsWith<IllegalArgumentException> { StateMachine.table(listOf(Light.RED)) { allow(Light.RED, Light.GREEN, because = "a") } }
         assertFailsWith<IllegalArgumentException> {
             StateMachine.table(Light.entries) {
                 allow(Light.RED, Light.GREEN, because = "a")
@@ -74,11 +81,11 @@ class StateMachineTest {
 
     @Test
     fun `the sign-in table is sound`(): Unit =
-        assertEquals(emptyList(), SignInTransitions.machine.tableProblems(SignInTransitions::isAllowed))
+        assertEquals(emptyList(), SignInTransitions.machine.tableProblems()) // TDLib drives the steps; the table is the only decider
 
     @Test
     fun `the account status table is sound`(): Unit =
-        assertEquals(emptyList(), AccountStatusTransitions.machine.tableProblems(AccountStatusTransitions::isAllowed))
+        assertEquals(emptyList(), AccountStatusTransitions.machine.tableProblems()) // the table is the only decider
 
     @Test
     fun `the community stage table is sound, and the permission check only ever narrows it`() {
@@ -97,6 +104,36 @@ class StateMachineTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `the product table is sound, and every check result and person's action stays inside it`() {
+        val results = listOf(
+            CheckResult.Loaded(ProductListing("p", "t", "", "", "", null, true)),
+            CheckResult.Loaded(ProductListing("p", "t", "", "", "", null, false)),
+            CheckResult.LoadFailed("down"),
+            CheckResult.NotFound,
+        )
+        val counters = listOf(CheckCounters(), CheckCounters(failedLoads = 2), CheckCounters(notFoundLoads = 2))
+        val reached = mutableSetOf<Pair<ProductState, ProductState>>()
+        ProductState.entries.forEach { from ->
+            counters.forEach { c ->
+                results.forEach { r -> reached += from to ProductTransitions.next(ProductTrack(from, c), r).state }
+            }
+            reached += from to ProductTransitions.archive().state
+            reached += from to ProductTransitions.unarchive(ProductTrack(from)).state
+        }
+        val decides = { from: ProductState, to: ProductState -> (from to to) in reached && !(from == to) }
+        // Archiving is a person's action on any state but ARCHIVED itself; the table has every one of them.
+        assertEquals(
+            emptyList(),
+            ProductTransitions.machine.tableProblems(decides = { f, t ->
+                decides(f, t) &&
+                    !(f == ProductState.ARCHIVED && t == ProductState.ARCHIVED)
+            }),
+        )
+        // And every row of the table is actually used by a check or an action.
+        assertEquals(ProductTransitions.allowed, reached.filter { it.first != it.second }.toSet())
     }
 
     @Test

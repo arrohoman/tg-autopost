@@ -7,6 +7,7 @@ import autopost.core.domain.CommunityStage
 import autopost.core.domain.CommunityStages
 import autopost.core.domain.Defaults
 import autopost.core.domain.DestinationPauseReason
+import autopost.core.domain.DestinationPauses
 import autopost.core.domain.DestinationResume
 import autopost.core.domain.DestinationRules
 import autopost.core.domain.DestinationSnapshot
@@ -315,7 +316,7 @@ class DestinationRepository(private val db: AutopostDatabase, private val clock:
     /** A pause keeps its reason unless a more serious one arrives. */
     private fun pauseInside(id: Long, reason: DestinationPauseReason, actor: String) {
         val current = pauseOf(id)
-        if (current != null && PAUSE_ORDER.indexOf(current.reason) >= PAUSE_ORDER.indexOf(reason)) return
+        if (current != null && DestinationPauses.after(current.reason, reason) == current.reason) return
         q.pause(id, reason.name, now())
         audit.append(actor, "destination.paused", "community:$id", reason.name)
     }
@@ -368,15 +369,4 @@ class DestinationRepository(private val db: AutopostDatabase, private val clock:
         listOfNotNull(terms.maxPostsPerDay?.let { "$it a day" }, terms.maxPostsPerWeek?.let { "$it a week" }).joinToString(", ")
 
     private fun now(): Long = clock.instant().toEpochMilli()
-
-    private companion object {
-        /** Weakest first: a more serious reason replaces a weaker one, never the other way. */
-        val PAUSE_ORDER = listOf(
-            DestinationPauseReason.AWAITING_PERMISSION,
-            DestinationPauseReason.OWNER,
-            DestinationPauseReason.REVIEW_DUE,
-            DestinationPauseReason.NOT_A_MEMBER,
-            DestinationPauseReason.NOT_ALLOWED,
-        )
-    }
 }

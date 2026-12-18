@@ -338,8 +338,10 @@ object RulesEngine {
         typingStatus = Ceiling.merge(a.typingStatus, b.typingStatus, Strictness.onlyIfBoth),
     )
 
-    private val APPROVAL_STRICTEST_FIRST = Strictness.ranked(ApprovalMode.EVERY_POST, ApprovalMode.AUTO_FROM_TEMPLATES)
-    private val POSTING_STRICTEST_FIRST = Strictness.ranked(PostingMode.ASSISTED, PostingMode.AUTOMATIC)
+    private val APPROVAL_STRICTEST_FIRST =
+        Strictness.rankedAll(ApprovalMode.entries, listOf(setOf(ApprovalMode.EVERY_POST), setOf(ApprovalMode.AUTO_FROM_TEMPLATES)))
+    private val POSTING_STRICTEST_FIRST =
+        Strictness.rankedAll(PostingMode.entries, listOf(setOf(PostingMode.ASSISTED), setOf(PostingMode.AUTOMATIC)))
 
     /** Is [rules] at least as strict as [other] in every field [other] says something about? */
     @Suppress("CyclomaticComplexMethod") // One check per field.

@@ -98,9 +98,21 @@ class ProductRepository(private val db: AutopostDatabase, private val clock: Clo
         return id
     }
 
-    /** Applies one check result to one product, in one transaction, with a history row for each thing that changed. */
-    fun applyCheck(productId: Long, result: CheckResult): CheckApplied =
-        DbLock.run { db.transactionWithResult { applyLocked(productId, result) } }
+    /**
+     * Applies one check result to one product, in one transaction, with a history row for each thing that changed.
+     * [inLoad] is the number of the good load the result comes from: a result is counted once per load, so if the app
+     * stopped after counting it and the same load runs again, the product is not counted twice.
+     */
+    fun applyCheck(productId: Long, result: CheckResult, inLoad: Long? = null): CheckApplied = DbLock.run {
+        db.transactionWithResult {
+            if (inLoad != null) {
+                val row = q.productById(productId).executeAsOne().toProduct()
+                if (row.judgedInLoad == inLoad) return@transactionWithResult CheckApplied.unchanged(row.state)
+                q.markJudged(inLoad, productId)
+            }
+            applyLocked(productId, result)
+        }
+    }
 
     private fun applyLocked(productId: Long, result: CheckResult): CheckApplied {
         val row = q.productById(productId).executeAsOne().toProduct()

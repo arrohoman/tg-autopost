@@ -54,6 +54,8 @@ data class CatalogProduct(
     val lastAlertAt: Instant?,
     /** The good load of its source this product was last seen in (0: never seen in a counted load). */
     val seenInLoad: Long = 0,
+    /** The good load of its source that last counted this product as not found (so a rerun of that load does not count twice). */
+    val judgedInLoad: Long = 0,
 ) {
     /** A new price is waiting for one confirmation. The planner must leave this product alone (Sprint 10). */
     val priceHeld: Boolean get() = pendingPrice != null

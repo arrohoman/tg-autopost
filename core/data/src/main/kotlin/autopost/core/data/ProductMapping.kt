@@ -50,6 +50,7 @@ internal fun ProductRow.toProduct() = CatalogProduct(
     last_ok_ms?.let(Instant::ofEpochMilli),
     last_alert_ms?.let(Instant::ofEpochMilli),
     seen_in_load,
+    judged_in_load,
 )
 
 internal fun HistoryDbRow.toHistory() = HistoryRow(

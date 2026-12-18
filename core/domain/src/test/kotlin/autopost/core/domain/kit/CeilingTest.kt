@@ -3,6 +3,7 @@ package autopost.core.domain.kit
 import java.util.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -47,5 +48,23 @@ class CeilingTest {
                 assertFalse(b != null && m > b)
             }
         }
+    }
+
+    private enum class Mode { STRICT, LOOSE, NEW }
+
+    @Test
+    fun `a ranked value that is not listed is refused, never treated as strictest`() {
+        val ranking = Strictness.ranked(Mode.STRICT, Mode.LOOSE)
+        assertEquals(Mode.STRICT, Ceiling.merge(Mode.LOOSE, Mode.STRICT, ranking))
+        assertFailsWith<IllegalArgumentException> { Ceiling.merge(Mode.NEW, Mode.STRICT, ranking) }
+        assertFailsWith<IllegalArgumentException> { Strictness.rankedAll(Mode.entries, listOf(setOf(Mode.STRICT), setOf(Mode.LOOSE))) }
+    }
+
+    @Test
+    fun `equally strict values keep the one already in place`() {
+        val ranking = Strictness.rankedGroups(listOf(setOf(Mode.STRICT, Mode.NEW), setOf(Mode.LOOSE)))
+        assertEquals(Mode.NEW, Ceiling.merge(Mode.NEW, Mode.STRICT, ranking))
+        assertEquals(Mode.STRICT, Ceiling.merge(Mode.STRICT, Mode.NEW, ranking))
+        assertFailsWith<IllegalArgumentException> { Strictness.rankedGroups(listOf(setOf(Mode.STRICT), setOf(Mode.STRICT))) }
     }
 }

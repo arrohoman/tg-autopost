@@ -236,7 +236,7 @@ class CheckRunnerTest {
             val src = db.website()
             db.repo.ingest(src.id, ProductListing("a", "Coins", "d", "i", "l", null, true))
             val alerts = mutableListOf<List<CatalogProduct>>()
-            val monitor = FailedCheckMonitor(db.repo) { alerts += it }
+            val monitor = FailedCheckMonitor(db.repo, FailedCheckAlertSink { alerts += it })
             val runner = CheckRunner(
                 db.sources,
                 checksOf({ CheckReport(failed = "down") }),
@@ -284,6 +284,35 @@ class CheckRunnerTest {
             assertEquals("the previous check of this source is still running", runner.runOne(src).failed)
             advanceTimeBy(6_000)
             assertEquals(CheckReport(created = 1), first.await())
+        }
+    }
+
+    @Test
+    fun `a source warning reaches the alert hook at most once a day`(): Unit = runTest {
+        val clock = FakeClock()
+        openDb(dir, clock).use { db ->
+            db.website()
+            val warnings = mutableListOf<String>()
+            val sink = object : FailedCheckAlertSink {
+                override fun alert(products: List<CatalogProduct>) = Unit
+
+                override fun sourceWarning(source: CatalogSource, message: String) {
+                    warnings += message
+                }
+            }
+            val runner = CheckRunner(
+                db.sources,
+                checksOf({ CheckReport(warning = "the page loaded but showed no products") }),
+                clock,
+                SiteGate(nowMs = { testScheduler.currentTime }),
+                FailedCheckMonitor(db.repo, sink, clock),
+            )
+            runner.runAllNow()
+            runner.runAllNow()
+            assertEquals(1, warnings.size)
+            clock.advance(Duration.ofHours(25))
+            runner.runAllNow()
+            assertEquals(2, warnings.size)
         }
     }
 }

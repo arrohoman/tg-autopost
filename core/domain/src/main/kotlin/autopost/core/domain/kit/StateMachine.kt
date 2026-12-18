@@ -65,6 +65,8 @@ class StateMachine<S : Enum<S>> private constructor(
             val duplicates = rows.groupBy { it.from to it.to }.filterValues { it.size > 1 }.keys
             require(duplicates.isEmpty()) { "moves listed twice: $duplicates" }
             require(rows.none { it.from == it.to }) { "staying in a state is not a move" }
+            val strangers = rows.flatMap { listOf(it.from, it.to) }.toSet() - states.toSet()
+            require(strangers.isEmpty()) { "not states of this table: $strangers" }
             return StateMachine(states, rows.toList(), limits.toMap())
         }
     }
@@ -76,10 +78,11 @@ class StateMachine<S : Enum<S>> private constructor(
 }
 
 /**
- * The checks every state machine's tests run: each state has a row, each move has a reason, and the machine's own decision
- * function ([decides], for machines that add conditions such as a permission record) agrees with the table wherever it
- * says yes, and every state can be reached from [start] (the first state by default). Returns the problems found; an
- * empty list means the table is sound.
+ * The checks every state machine's tests run: each move has a reason, every state can be reached from [start] (the first
+ * state by default), and, when the machine has its own decision function that adds conditions or derives the next state
+ * ([decides]: a permission check, a check result), that function never allows a move the table does not have. Pass the
+ * real decision function, not the table's own `canMove`, or the last check proves nothing. Returns the problems found;
+ * an empty list means the table is sound.
  */
 fun <S : Enum<S>> StateMachine<S>.tableProblems(decides: ((S, S) -> Boolean)? = null, start: S = states.first()): List<String> = buildList {
     val listed = transitions.flatMap { listOf(it.from, it.to) }.toSet()
