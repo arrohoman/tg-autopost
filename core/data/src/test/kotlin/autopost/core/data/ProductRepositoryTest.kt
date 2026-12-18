@@ -158,7 +158,7 @@ class ProductRepositoryTest {
         assertEquals(usd(449), after.price)
         assertEquals(listOf(HistoryKind.CREATED, HistoryKind.PRICE_CHANGED), kinds(id))
         assertEquals(usd(449), repo.history(id).last().price)
-        assertTrue("4.99 USD" in repo.history(id).last().detail)
+        assertEquals("was \$4.99", repo.history(id).last().detail)
     }
 
     @Test

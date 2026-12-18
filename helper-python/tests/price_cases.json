@@ -1,0 +1,371 @@
+{
+ "text": [
+  [
+   "$12.99",
+   null,
+   1299,
+   "USD"
+  ],
+  [
+   "$4.99",
+   null,
+   499,
+   "USD"
+  ],
+  [
+   "12.99 USD",
+   null,
+   1299,
+   "USD"
+  ],
+  [
+   "USD 12.99",
+   null,
+   1299,
+   "USD"
+  ],
+  [
+   "€4,99",
+   null,
+   499,
+   "EUR"
+  ],
+  [
+   "4,99€",
+   null,
+   499,
+   "EUR"
+  ],
+  [
+   "12,50 €",
+   null,
+   1250,
+   "EUR"
+  ],
+  [
+   "£0.05",
+   null,
+   5,
+   "GBP"
+  ],
+  [
+   "$1,299.50",
+   null,
+   129950,
+   "USD"
+  ],
+  [
+   "1.299,50 EUR",
+   null,
+   129950,
+   "EUR"
+  ],
+  [
+   "€ 1.299,00",
+   null,
+   129900,
+   "EUR"
+  ],
+  [
+   "1,299.00 USD",
+   null,
+   129900,
+   "USD"
+  ],
+  [
+   "৳450",
+   null,
+   45000,
+   "BDT"
+  ],
+  [
+   "₹499/month",
+   null,
+   49900,
+   "INR"
+  ],
+  [
+   "$4.99/mo",
+   null,
+   499,
+   "USD"
+  ],
+  [
+   "Only $4.99!",
+   null,
+   499,
+   "USD"
+  ],
+  [
+   "2 x $4.99",
+   null,
+   499,
+   "USD"
+  ],
+  [
+   "500 Diamonds - $4.99",
+   null,
+   499,
+   "USD"
+  ],
+  [
+   "PUBG 60 UC for 0.99 USD",
+   null,
+   99,
+   "USD"
+  ],
+  [
+   "$12.99, 500 coins",
+   null,
+   1299,
+   "USD"
+  ],
+  [
+   "$4.99, 100 bonus",
+   null,
+   499,
+   "USD"
+  ],
+  [
+   "$12.99 2 left",
+   null,
+   null,
+   null
+  ],
+  [
+   "$5.00 $5",
+   null,
+   500,
+   "USD"
+  ],
+  [
+   "$4.99 (was $4.99)",
+   null,
+   499,
+   "USD"
+  ],
+  [
+   "4,99 €",
+   null,
+   499,
+   "EUR"
+  ],
+  [
+   "$ 4.99",
+   null,
+   499,
+   "USD"
+  ],
+  [
+   "9.99",
+   "USD",
+   999,
+   "USD"
+  ],
+  [
+   "1,299",
+   "USD",
+   129900,
+   "USD"
+  ],
+  [
+   "4.99",
+   null,
+   499,
+   null
+  ],
+  [
+   "1 299,00 €",
+   null,
+   null,
+   null
+  ],
+  [
+   "Price: 1 299,00 €",
+   null,
+   null,
+   null
+  ],
+  [
+   "1 299 USD",
+   null,
+   null,
+   null
+  ],
+  [
+   "€1 299",
+   null,
+   null,
+   null
+  ],
+  [
+   "USD 1 299.00",
+   null,
+   null,
+   null
+  ],
+  [
+   "1 299,00 €",
+   null,
+   null,
+   null
+  ],
+  [
+   "$ 12 99",
+   null,
+   null,
+   null
+  ],
+  [
+   "USD 4.99 500",
+   null,
+   null,
+   null
+  ],
+  [
+   "$4.99-9.99",
+   null,
+   null,
+   null
+  ],
+  [
+   "$4.99 - 9.99",
+   null,
+   null,
+   null
+  ],
+  [
+   "$4.99-$9.99",
+   null,
+   null,
+   null
+  ],
+  [
+   "4.99 - 9.99 USD",
+   null,
+   null,
+   null
+  ],
+  [
+   "$4.99 or $5.99",
+   null,
+   null,
+   null
+  ],
+  [
+   "NEW 60 UC 5",
+   null,
+   null,
+   null
+  ],
+  [
+   "C$ 12.99",
+   null,
+   null,
+   null
+  ],
+  [
+   "1.299 KWD",
+   null,
+   null,
+   null
+  ],
+  [
+   "60 UC and 500 coins",
+   null,
+   null,
+   null
+  ],
+  [
+   "Buy 2 get 1 free",
+   null,
+   null,
+   null
+  ],
+  [
+   "1,2345 USD",
+   null,
+   null,
+   null
+  ],
+  [
+   "USD4.99",
+   null,
+   null,
+   null
+  ],
+  [
+   "Rs. 500",
+   null,
+   null,
+   null
+  ],
+  [
+   "৳৫০০",
+   null,
+   null,
+   null
+  ],
+  [
+   "free USD",
+   null,
+   null,
+   null
+  ],
+  [
+   "",
+   null,
+   null,
+   null
+  ],
+  [
+   "4.99",
+   "KWD",
+   null,
+   null
+  ],
+  [
+   "99999999999999999999999 USD",
+   null,
+   null,
+   null
+  ]
+ ],
+ "field": [
+  [
+   "$12.99",
+   1299,
+   "USD"
+  ],
+  [
+   " $12.99 ",
+   1299,
+   "USD"
+  ],
+  [
+   "Price: $12.99",
+   1299,
+   "USD"
+  ],
+  [
+   "$ 12 99",
+   null,
+   null
+  ],
+  [
+   "$12 .99",
+   null,
+   null
+  ],
+  [
+   "$12.99 2 left",
+   null,
+   null
+  ],
+  [
+   "Was $15, now $12.99",
+   null,
+   null
+  ]
+ ]
+}

@@ -1,73 +1,61 @@
 package autopost.core.domain
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
+/** Reads the same table as the Python helper's tests, so both sides read every example the same way. */
 class PriceTextTest {
-    @Test
-    fun `prices become minor units with their currency`() {
-        mapOf(
-            "4.99 USD" to Money(499, "USD"),
-            "\$4.99" to Money(499, "USD"),
-            "\$1,299.50" to Money(129950, "USD"),
-            "12,50 €" to Money(1250, "EUR"),
-            "1.299,50 EUR" to Money(129950, "EUR"),
-            "USD 25" to Money(2500, "USD"),
-            "৳ 450" to Money(45000, "BDT"),
-            "1,299 USD" to Money(129900, "USD"),
-            "0.29 GBP" to Money(29, "GBP"),
-            "1\u00a0299,50 EUR" to Money(129950, "EUR"),
-        ).forEach { (text, expected) -> assertEquals(expected, PriceText.parse(text), text) }
-    }
+    private val table = Json.parseToJsonElement(File("../../helper-python/tests/price_cases.json").readText()).jsonObject
+
+    private fun JsonArray.str(i: Int): String? = this[i].takeIf { it !is JsonNull }?.jsonPrimitive?.content
+
+    private fun expected(minor: Any?, currency: String?): Money? = (minor as? Long)?.let { Money(it, checkNotNull(currency)) }
 
     @Test
-    fun `a price without a currency is not a price unless a default is given`() {
-        assertNull(PriceText.parse("4.99"))
-        assertEquals(Money(499, "USD"), PriceText.parse("4.99", "USD"))
-        assertEquals(Money(499, "EUR"), PriceText.parse("4.99 EUR", "USD"))
-    }
-
-    @Test
-    fun `text with no number, or an absurd one, is not a price`() {
-        assertNull(PriceText.parse("free USD"))
-        assertNull(PriceText.parse(""))
-        assertNull(PriceText.parse("99999999999999999999999 USD"))
-    }
-
-    @Test
-    fun `the price is the number next to the currency, not a pack size`() {
-        assertEquals(Money(499, "USD"), PriceText.parse("500 Diamonds - \$4.99"))
-        assertEquals(Money(99, "USD"), PriceText.parse("PUBG 60 UC for 0.99 USD"))
-        assertEquals(Money(350, "EUR"), PriceText.parse("Top up 500 coins, only €3,50!"))
-        assertEquals(Money(499, "USD"), PriceText.parse("\$4.99 (was \$4.99)"))
-    }
-
-    @Test
-    fun `a price never runs into the numbers after it`() {
-        // The second Opus review found these read as $1,299.50, $499.10, $12,992.00 and $5.00.
-        assertEquals(Money(1299, "USD"), PriceText.parse("\$12.99, 500 coins"))
-        assertEquals(Money(499, "USD"), PriceText.parse("\$4.99, 100 bonus"))
-        assertEquals(Money(1299, "USD"), PriceText.parse("\$12.99 2 left"))
-        assertEquals(Money(499, "USD"), PriceText.parse("USD 4.99 500"))
-        assertEquals(Money(500, "USD"), PriceText.parse("\$5.00 \$5"))
-        assertEquals(Money(500, "USD"), PriceText.parse("\$5 100 bonus"))
-        assertNull(PriceText.parse("1,2345 USD"))
-    }
-
-    @Test
-    fun `unclear text is no price rather than a wrong one`() {
-        listOf("NEW 60 UC 5", "C\$ 12.99", "1.299 KWD", "\$4.99 or \$5.99", "60 UC and 500 coins", "Buy 2 get 1 free").forEach {
-            assertNull(PriceText.parse(it, "USD"), it)
+    fun `the shared price table`() {
+        val rows = table.getValue("text").jsonArray.map { it.jsonArray }
+        assertTrue(rows.size > 40)
+        val wrong = rows.mapNotNull { row ->
+            val text = checkNotNull(row.str(0))
+            val minor = row[2].takeIf { it !is JsonNull }?.jsonPrimitive?.long
+            // Python leaves the currency empty for a bare number with no default; Kotlin's Money always has one, so no price.
+            val want = if (minor != null && row.str(3) == null) null else expected(minor, row.str(3))
+            val got = PriceText.parse(text, row.str(1))
+            if (got == want) null else "\"$text\": got $got, want $want"
         }
+        assertEquals(emptyList(), wrong)
     }
 
     @Test
-    fun `it agrees with the Python helper on the shared examples`() {
-        // Same table as helper-python/tests/test_prices.py, so both sides read one price the same way.
-        assertEquals(129950L, PriceText.parse("\$1,299.50")?.minor)
-        assertEquals(1250L, PriceText.parse("12,50 €")?.minor)
-        assertEquals(129900L, PriceText.parse("1,299", "USD")?.minor)
-        assertEquals(5L, PriceText.parse("Price: 0.05 GBP")?.minor)
+    fun `a price field must be only the price`() {
+        val wrong = table.getValue("field").jsonArray.map { it.jsonArray }.mapNotNull { row ->
+            val text = checkNotNull(row.str(0))
+            val want = expected(row[1].takeIf { it !is JsonNull }?.jsonPrimitive?.long, row.str(2))
+            val got = PriceText.parseField(text)
+            if (got == want) null else "\"$text\": got $got, want $want"
+        }
+        assertEquals(emptyList(), wrong)
+    }
+
+    @Test
+    fun `prices are shown the usual way, without a space`() {
+        assertEquals("$12.99", PriceText.show(Money(1299, "USD")))
+        assertEquals("€4.99", PriceText.show(Money(499, "EUR")))
+        assertEquals("£0.05", PriceText.show(Money(5, "GBP")))
+        assertEquals("৳450.00", PriceText.show(Money(45000, "BDT")))
+        assertEquals("12.99 AUD", PriceText.show(Money(1299, "AUD")))
+        // What is shown reads back as the same price.
+        listOf(Money(1299, "USD"), Money(129950, "EUR"), Money(1299, "AUD")).forEach {
+            assertEquals(it, PriceText.parse(PriceText.show(it)))
+        }
     }
 }

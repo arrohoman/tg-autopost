@@ -4,51 +4,86 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 
 /**
- * Reads a price a person typed into whole minor units. Never uses floats. Same rules as the Python helper's parser.
+ * Reads a price written the usual way into whole minor units, and writes one back. Never uses floats.
  *
- * A price is the number written next to a currency sign or code ("$4.99", "0.99 USD"). Other numbers in the text (a
- * "500 Diamonds" pack size) are never the price. Several different prices, or a bare number among words, mean no price:
- * a wrong price is worse than none (guardrail 14).
+ * A price is a currency sign or code right next to one number: "$12.99", "12.99 USD", "€4,99". Anything else gives no
+ * price, because a wrong price is worse than none (guardrail 14):
+ * - other numbers in the text ("500 Diamonds - $4.99") are never the price;
+ * - a number with spaces inside it, or next to another number across a space ("1 299,00 €", "$ 12 99", "$12.99 2 left"),
+ *   is not a price: thousands are written with "," or ".";
+ * - a range ("$4.99-9.99"), or several different prices in one text, is not a price;
+ * - only currencies with two decimals are known, so "1.299 KWD" can never be read as 1299.
+ *
+ * The Python helper (autopost_helper/prices.py) follows the same rules, and both test suites read the same table
+ * (helper-python/tests/price_cases.json).
  */
 object PriceText {
-    private val symbols = mapOf("$" to "USD", "€" to "EUR", "£" to "GBP", "₹" to "INR", "৳" to "BDT", "₨" to "PKR")
+    private val symbols = linkedMapOf("$" to "USD", "€" to "EUR", "£" to "GBP", "₹" to "INR", "৳" to "BDT", "₨" to "PKR")
+    private val signOf = symbols.entries.associate { (sign, code) -> code to sign }
 
-    // Only currencies with two decimals, so "1.299 KWD" can never be read as 1299.
-    private val codes = (
+    val CODES: Set<String> = (
         "USD EUR GBP INR BDT PKR AUD CAD NZD CHF SEK NOK DKK PLN CZK HUF RON TRY AED SAR EGP ZAR NGN KES GHS BRL MXN ARS CLP COP PEN " +
             "SGD MYR THB PHP IDR CNY HKD TWD RUB UAH ILS QAR"
         ).split(" ").toSet()
 
-    // A number: digits with an optional decimal part, or thousands groups of exactly three digits. A plain space is never a
-    // thousands separator (only the no-break spaces are), and a number never runs into more digits, so "$12.99, 500 coins"
-    // and "$12.99 2 left" read as 12.99.
-    private const val NUMBER =
-        """(?<![\d.,])(?:\d{1,3}(?:[.,\u00a0\u202f]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?![\d]|[.,]\d)"""
+    private const val GAP = "[ \\u00a0\\u202f]"
     private val symbolPart = symbols.keys.joinToString("|") { Regex.escape(it) }
-    private val codePart = codes.sorted().joinToString("|")
+    private val codePart = CODES.sorted().joinToString("|")
+
+    // Not the second end of a range: no number and dash right before ("4.99-", "4.99 - ").
+    private const val NOT_AFTER_RANGE = "(?<![0-9][-–])(?<![0-9] [-–])(?<![0-9][-–] )(?<![0-9] [-–] )"
+
+    // One number: digits with up to two decimals, or thousands in groups of three after "," or ".". It may not touch other
+    // digits or sit next to another number across a space, and may not be one end of a range.
+    private val number = "(?<![0-9.,])(?<![0-9]$GAP)$NOT_AFTER_RANGE" +
+        "(?:[0-9]{1,3}(?:[.,][0-9]{3})+(?:[.,][0-9]{1,2})?|[0-9]+(?:[.,][0-9]{1,2})?)" +
+        "(?![0-9]|[.,][0-9])(?!$GAP[0-9])(?! ?[-–] ?(?:$symbolPart)? ?[0-9])"
 
     // A sign is not a symbol when a letter sits in front of it ("C$" is Canadian dollars, not US).
-    private val before = Regex("""(?<![A-Za-z])(?:(?<sym>$symbolPart)|\b(?<code>$codePart)\b)\s?(?<num>$NUMBER)""")
-    private val after = Regex("""(?<num>$NUMBER)\s?(?:(?<sym>$symbolPart)|\b(?<code>$codePart)\b)""")
-    private val bare = Regex(NUMBER)
-    private val spaces = Regex("""[\u00a0\u202f]""")
+    private val before = Regex("(?<![A-Za-z])$NOT_AFTER_RANGE(?:(?<sym>$symbolPart)|\\b(?<code>$codePart)\\b)$GAP?(?<num>$number)")
+    private val after = Regex("(?<num>$number)$GAP?(?:(?<sym>$symbolPart)|\\b(?<code>$codePart)\\b)")
+    private val bare = Regex(number)
+    private val digit = Regex("[0-9]")
     private const val MINOR_PER_UNIT = 100
     private const val THOUSANDS_DIGITS = 3
 
-    /** A price needs a currency, written next to the number or given as [defaultCurrency] for a bare number. */
-    fun parse(text: String, defaultCurrency: String? = null): Money? {
-        val prices = (before.findAll(text) + after.findAll(text)).mapNotNull { m ->
+    private class Found(val money: Money, val number: String)
+
+    /** The price in [text], or null when it holds no clear one. A bare number uses [defaultCurrency]. */
+    fun parse(text: String, defaultCurrency: String? = null): Money? = find(text, defaultCurrency)?.money
+
+    /**
+     * For a field that should hold only a price (a "Price:" line, a page's price element): the price must account for
+     * every digit in it, so "$ 12 99" or "Was $15, now $12.99" give no price.
+     */
+    fun parseField(text: String, defaultCurrency: String? = null): Money? {
+        val found = find(text, defaultCurrency) ?: return null
+        return found.money.takeIf { digit.findAll(text).count() == digit.findAll(found.number).count() }
+    }
+
+    /** The usual written form: "$12.99", "€4.99", or "12.99 AUD" for a currency with no sign here. */
+    fun show(money: Money): String {
+        val amount = "%d.%02d".format(money.minor / MINOR_PER_UNIT, money.minor % MINOR_PER_UNIT)
+        return signOf[money.currency]?.let { "$it$amount" } ?: "$amount ${money.currency}"
+    }
+
+    private fun find(text: String, defaultCurrency: String?): Found? {
+        val candidates = (before.findAll(text) + after.findAll(text)).mapNotNull { m ->
             val currency = m.groups["sym"]?.value?.let { symbols[it] } ?: m.groups["code"]?.value
+            val raw = m.groups["num"]?.value ?: return@mapNotNull null
             // Compared without trailing zeros, so "$5.00" and "$5" are the same price (as in Python).
-            m.groups["num"]?.value?.let(::amount)?.stripTrailingZeros()?.let { it to currency }
-        }.toSet()
-        return when {
-            prices.size == 1 -> prices.single().let { (amount, currency) -> money(amount, currency) }
-            prices.isNotEmpty() -> null
-            // A number with no currency is a price only when it is all the text says.
-            bare.matchEntire(text.trim()) != null -> amount(text.trim())?.let { money(it, defaultCurrency) }
-            else -> null
+            amount(raw)?.stripTrailingZeros()?.let { Triple(it, currency, raw) }
+        }.toList()
+        val distinct = candidates.distinctBy { it.first to it.second }
+        if (distinct.size == 1) {
+            val (amount, currency, raw) = distinct.single()
+            return money(amount, currency)?.let { Found(it, raw) }
         }
+        if (distinct.isNotEmpty()) return null
+        // A number with no currency is a price only when it is all the text says, and only with a known currency.
+        val stripped = text.trim()
+        if (bare.matchEntire(stripped) == null || (defaultCurrency != null && defaultCurrency !in CODES)) return null
+        return amount(stripped)?.let { money(it, defaultCurrency) }?.let { Found(it, stripped) }
     }
 
     private fun money(amount: BigDecimal, currency: String?): Money? {
@@ -57,24 +92,23 @@ object PriceText {
     }
 
     private fun amount(raw: String): BigDecimal? {
-        val cleaned = raw.replace(spaces, "")
-        val dots = cleaned.count { it == '.' }
-        val commas = cleaned.count { it == ',' }
+        val dots = raw.count { it == '.' }
+        val commas = raw.count { it == ',' }
         val decimalSeparator = when {
-            dots > 0 && commas > 0 -> if (cleaned.lastIndexOf('.') > cleaned.lastIndexOf(',')) '.' else ','
+            dots > 0 && commas > 0 -> if (raw.lastIndexOf('.') > raw.lastIndexOf(',')) '.' else ','
             dots + commas == 0 -> null
             else -> {
                 val separator = if (dots > 0) '.' else ','
-                val parts = cleaned.split(separator)
+                val parts = raw.split(separator)
                 // Repeated separators, or exactly three digits after a single one, are thousands.
                 if (parts.size > 2 || parts.last().length == THOUSANDS_DIGITS) null else separator
             }
         }
         val digits = if (decimalSeparator == null) {
-            cleaned.filter { it.isDigit() }
+            raw.filter { it.isDigit() }
         } else {
-            val cut = cleaned.lastIndexOf(decimalSeparator)
-            cleaned.substring(0, cut).filter { it.isDigit() } + "." + cleaned.substring(cut + 1)
+            val cut = raw.lastIndexOf(decimalSeparator)
+            raw.substring(0, cut).filter { it.isDigit() } + "." + raw.substring(cut + 1)
         }
         return digits.toBigDecimalOrNull()
     }

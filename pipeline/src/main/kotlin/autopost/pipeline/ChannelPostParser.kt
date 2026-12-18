@@ -78,7 +78,7 @@ object ChannelPostParser {
     private fun price(fields: Map<String, String>): Outcome<Money, String> {
         val text = fields["price"]?.trim().orEmpty()
         if (text.isEmpty()) return Outcome.Err("the post has no Price")
-        return PriceText.parse(text)?.let { Outcome.Ok(it) } ?: Outcome.Err("the price \"$text\" is not a number with a currency")
+        return PriceText.parseField(text)?.let { Outcome.Ok(it) } ?: Outcome.Err("the price \"$text\" is not a number with a currency")
     }
 
     /** Null when the post does not say; the channel's own type then applies. */

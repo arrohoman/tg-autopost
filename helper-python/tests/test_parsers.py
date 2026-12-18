@@ -80,3 +80,18 @@ def test_unreadable_feed_is_an_error_not_an_empty_list():
 def test_a_challenge_or_soft_404_page_without_a_price_gives_no_item():
     page = "<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>"
     assert parse_html(page, "https://shop.example/list") == []
+
+
+def test_a_price_split_by_markup_gives_no_price_instead_of_a_wrong_one():
+    html = '<div class="card" data-id="x"><h2 class="name">Coins</h2><span class="price"><span>$</span>12<sup>99</sup></span></div>'
+    (item,) = parse_html(html, "https://shop.example/", {"item": "div.card", "id": "@data-id", "title": ".name", "price": ".price"})
+    assert item["price_minor"] is None
+
+
+def test_machine_prices_in_json_ld_never_read_three_decimal_currencies():
+    html = (
+        '<script type="application/ld+json">{"@type":"Product","sku":"k","name":"Card",'
+        '"offers":{"price":"1.299","priceCurrency":"KWD"}}</script>'
+    )
+    (item,) = parse_html(html, "https://shop.example/k")
+    assert item["price_minor"] is None

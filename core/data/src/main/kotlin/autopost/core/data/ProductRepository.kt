@@ -6,6 +6,7 @@ import autopost.core.domain.FailedCheckAlerts
 import autopost.core.domain.Money
 import autopost.core.domain.Outcome
 import autopost.core.domain.PriceJump
+import autopost.core.domain.PriceText
 import autopost.core.domain.ProductHashes
 import autopost.core.domain.ProductListing
 import autopost.core.domain.ProductState
@@ -228,10 +229,9 @@ class ProductRepository(private val db: AutopostDatabase, private val clock: Clo
         s.contentHash, s.offerHash, detail,
     )
 
-    private fun Money.show(): String = "%d.%02d %s".format(minor / MINOR_PER_UNIT, minor % MINOR_PER_UNIT, currency)
+    private fun Money.show(): String = PriceText.show(this)
 
     private companion object {
         const val NO_PRODUCT = -1L
-        const val MINOR_PER_UNIT = 100L
     }
 }

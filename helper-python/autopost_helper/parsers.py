@@ -9,7 +9,7 @@ from urllib.parse import urljoin
 import feedparser
 from bs4 import BeautifulSoup, Tag
 
-from .prices import parse_price
+from .prices import parse_machine_price, parse_price, parse_price_field
 
 OUT_OF_STOCK_WORDS = ("sold out", "out of stock", "unavailable", "sold-out", "no stock")
 
@@ -82,7 +82,7 @@ def _from_profile(soup: BeautifulSoup, base_url: str, profile: dict[str, Any]) -
                 _pick(block, profile.get("description")),
                 _pick(block, profile.get("image"), base_url),
                 link,
-                parse_price(_pick(block, profile.get("price")), profile.get("currency")),
+                parse_price_field(_pick(block, profile.get("price")), profile.get("currency")),
                 not _is_out_of_stock(stock_text, out_words),
             )
         )
@@ -119,7 +119,7 @@ def _from_json_ld(soup: BeautifulSoup, base_url: str) -> list[dict[str, Any]]:
             if isinstance(image, dict):
                 image = image.get("url", "")
             link = urljoin(base_url, str(node.get("url") or offer.get("url") or base_url))
-            price = parse_price(str(offer.get("price", "")), offer.get("priceCurrency"))
+            price = parse_machine_price(offer.get("price"), offer.get("priceCurrency"))
             availability = str(offer.get("availability", ""))
             in_stock = not any(w in availability for w in ("OutOfStock", "SoldOut", "Discontinued"))
             items.append(
@@ -145,7 +145,7 @@ def _from_meta(soup: BeautifulSoup, base_url: str) -> list[dict[str, Any]]:
         return ""
 
     title = meta("og:title") or (soup.title.get_text(strip=True) if soup.title else "")
-    price = parse_price(meta("product:price:amount", "og:price:amount"), meta("product:price:currency", "og:price:currency") or None)
+    price = parse_machine_price(meta("product:price:amount", "og:price:amount"), meta("product:price:currency", "og:price:currency"))
     # No price, no product: a challenge page ("Just a moment...") or a soft 404 has a title but never a price.
     if not title or price is None or price[1] is None:
         return []
@@ -197,7 +197,7 @@ def parse_feed(data: str | bytes, base_url: str) -> list[dict[str, Any]]:
 def _feed_price(entry: Any, title: str, summary: str) -> tuple[int, str | None] | None:
     for field in ("g_price", "price"):
         if entry.get(field):
-            found = parse_price(str(entry[field]), entry.get("g_currency") or entry.get("currency"))
+            found = parse_price_field(str(entry[field]), entry.get("g_currency") or entry.get("currency"))
             if found:
                 return found
     for text in (title, summary):
