@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import java.io.UncheckedIOException
 import java.nio.file.AccessDeniedException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -33,6 +34,9 @@ enum class RemoveProblem {
     /** The session folder is gone but the database key file could not be deleted. The account stays; try again. */
     KEY_NOT_DELETED,
     NOT_FOUND,
+
+    /** A removal of this account is already running. */
+    ALREADY_REMOVING,
 }
 
 sealed interface RemoveResult {
@@ -80,7 +84,7 @@ internal class AccountRemover(
 
     private suspend fun removeNow(accountId: Long, allowWithoutLogout: Boolean): RemoveResult {
         // From here no sign-in can start for this account, and a second removal waits its turn at the caller.
-        if (!sessions.beginRemoval(accountId)) return RemoveResult.Failed(RemoveProblem.NOT_FOUND)
+        if (!sessions.beginRemoval(accountId)) return RemoveResult.Failed(RemoveProblem.ALREADY_REMOVING)
         try {
             return removeChecked(accountId, allowWithoutLogout)
         } finally {
@@ -146,9 +150,18 @@ internal class AccountRemover(
         return saysOver && live == null && !hasTdlibData(AccountFolder.forAccount(telegramRoot, account.id).root)
     }
 
-    /** Any real file under the folder: a database, a binlog, a download. Empty folders do not count. */
-    private fun hasTdlibData(folder: Path): Boolean = Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS) &&
-        Files.walk(folder).use { tree -> tree.anyMatch { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) } }
+    /**
+     * Any real file under the folder: a database, a binlog, a download. Empty folders do not count. A folder that cannot
+     * be read, or changes while it is read, counts as having data: the safe side is to ask TDLib.
+     */
+    private fun hasTdlibData(folder: Path): Boolean = try {
+        Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS) &&
+            Files.walk(folder).use { tree -> tree.anyMatch { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) } }
+    } catch (_: IOException) {
+        true
+    } catch (_: UncheckedIOException) {
+        true
+    }
 
     /** Signed out only when TDLib itself reported the logout and then closed. A close we caused proves nothing. */
     private suspend fun logOutAndWait(session: TelegramSignIn): Boolean {

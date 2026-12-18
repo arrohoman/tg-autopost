@@ -326,6 +326,18 @@ class AccountRemovalSafetyTest {
     }
 
     @Test
+    fun `a second removal of the same account says it is already being removed`(): Unit = runBlocking {
+        val t = service()
+        val id = t.signInAll(1).single()
+        engine.logOutEnds = false
+
+        val first = async(kotlinx.coroutines.Dispatchers.Default) { t.removeAccount(id) }
+        kotlinx.coroutines.delay(200)
+        assertEquals(RemoveResult.Failed(RemoveProblem.ALREADY_REMOVING), t.removeAccount(id))
+        assertEquals(RemoveResult.Failed(RemoveProblem.LOGOUT_FAILED), first.await())
+    }
+
+    @Test
     fun `a data folder that sits behind a junction is removed like any other`(): Unit = runBlocking {
         assumeTrue(isWindows(), "junctions are a Windows thing")
         val real = dir.resolve("real-telegram").createDirectories()
