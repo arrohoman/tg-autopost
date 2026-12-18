@@ -4,6 +4,8 @@ Source of truth: the Claude Doc "Telegram auto-post app: policy check and plan" 
 
 Nothing reaches a real Telegram group before Sprint 11, and even then only after the owner switches a destination from dry run to live.
 
+v1.0 is Sprints 0 to 23. Telegram is the main, fully automated path. Assisted posting on other sites and a few heavy features are in "Deferred to v1.1" at the end.
+
 ## Starting values (confirmed by the owner, 2026-12-18)
 
 These live in one `Defaults.kt` as first-run values. Every one of them is editable by the owner in Settings (Settings screen, owner only, each change written to the audit log), and changes apply to new destinations and new posts from then on:
@@ -14,43 +16,50 @@ These live in one `Defaults.kt` as first-run values. Every one of them is editab
 - Dry run: a new destination stays in dry run until the owner switches it to live.
 - 30% price-jump threshold and the join limit (5 a day), editable in Settings within the CLAUDE.md ceilings.
 
-## Which Claude model builds each sprint
+## Revision of 2026-12-18 (for the session already building)
 
-To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-sonnet-5-5`) does well-specified UI, CRUD, wiring and tests. Opus 5.5 (`claude-opus-5-5`) does work where a mistake is costly or the design is hard: security, concurrency, native builds, sending, pacing and the safety rules. Opus 5.5 also reviews every Sonnet sprint's diff against CLAUDE.md's guardrails before the sprint is ticked. If a Sonnet sprint fails its acceptance twice, hand it to Opus 5.5.
+The owner approved a leaner plan: 24 sprints (0 to 23) instead of 31, with the same guardrails, dry-run path and Hermes safety model.
 
-| Sprint | Lead model | Why |
-|---|---|---|
-| 0 Repo, build and CI | Sonnet 5.5 | Standard Gradle and CI setup |
-| 1 Database, secrets, logging | Opus 5.5 | Encryption, DPAPI, log redaction |
-| 2 TDLib build and sign-in | Opus 5.5 | Native build, JNI, auth state machine |
-| 3 Accounts screen | Sonnet 5.5 | UI on top of Sprint 2 |
-| 4 Communities, permissions, Rules tab | Opus 5.5 | Ceiling logic and permission records (guardrails) |
-| 5 Python helper and product catalog | Sonnet 5.5 | Scraping and CRUD to a clear spec |
-| 6 Templates and images | Sonnet 5.5 | Rendering pipeline, well specified |
-| 7 AI writer and languages | Opus 5.5 | Prompt rules, no-price validator, language detection |
-| 8 Approval queue, preview, roles | Sonnet 5.5 | UI-heavy; Opus reviews the permission matrix |
-| 9 Approval bot | Opus 5.5 | Pairing, auth and first-decision-wins |
-| 10 Scheduler, post states, dry run | Opus 5.5 | State machine, send keys, concurrency |
-| 11 Live Telegram sending | Opus 5.5 | Real sends, pacing, flood-wait handling |
-| 12 Find and join groups | Sonnet 5.5 | Bot queries and UI; Opus reviews join pacing |
-| 13 Built-in browser, assisted posting | Sonnet 5.5 | JCEF UI; Opus reviews no-scripted-posting rule |
-| 14 Dashboard, metrics, CRM | Sonnet 5.5 | Screens and queries |
-| 15 Install, update, backup, first run | Opus 5.5 | Signing, migrations, encrypted backups |
-| 16 Hardening and release candidate | Opus 5.5 | Load, failure and security review |
-| 17 Decision record | Sonnet 5.5 | Event capture and tables to a clear spec; Opus reviews the no-Telegram-data filter |
-| 18 Hermes connection and lockdown | Opus 5.5 | Process control, locked config, tool allowlist, local pipe, secrets |
-| 19 Learning and drafting | Opus 5.5 | Style learning, prompt rules, injection defence |
-| 20 Chat, orders, jobs and reports | Opus 5.5 | Turning orders into checked plans, job runner, report figures |
-| 21 Hermes screens | Sonnet 5.5 | Chat panel and screens on top of Sprints 18 to 20; Opus reviews |
-| 22 Shadow and Approve modes | Opus 5.5 | Delegated approval, agreement scoring, demotion, kill switch |
-| 23 Hermes hardening and owner trial | Opus 5.5 | Red-team, guardrail audit, failure tests |
-| 24 Sales, costs and tracked links | Sonnet 5.5 | Tables, imports and link building to a clear spec |
-| 25 KPI dashboard and funnel | Sonnet 5.5 | Queries and screens; Opus reviews the metric definitions |
-| 26 Calendar, campaigns and offers | Opus 5.5 | Campaign planning inside caps, honest-pricing checks, margin |
-| 27 Experiments | Opus 5.5 | Test design, matching and the stop rule |
-| 28 Inquiry routing | Sonnet 5.5 | Inbox assignment rules and timers |
-| 29 Competitor and trend scans | Sonnet 5.5 | Helper sources to a clear spec; Opus reviews the reading rules |
-| 30 Business reports and review loop | Opus 5.5 | Suggestion ranking, learning from outcomes, final audit |
+- **Unchanged and kept as ticked:** Sprints 0, 1 and 2 (done).
+- **Sprint 3 (running):** also takes the account status and pause tables and the health score as `core/domain` logic, so the screen only wires them. If those already sit in the UI layer, move them to `core/domain` before ticking Sprint 3. Nothing else in Sprint 3 changes.
+- **New at the start of Sprint 4:** a small shared library, `core/domain/kit`: one transition-table state machine, one ceiling and strictest-wins helper, one append-only record helper and one `PriceRules` object. Every later state machine, ceiling and price check uses it. Sprint 2's sign-in states and Sprint 3's account states move onto it in Sprint 4 with their tests unchanged.
+- **Sprint 5** is simpler: basic product states and a simple price-jump hold; the advanced edge cases moved to v1.1.
+- **Sprint 8** builds the owner-only Settings screen first.
+- **Old Sprint 13 (built-in browser and assisted posting)** moved to v1.1. Old Sprints 14 to 30 are renumbered and some are merged; the sprint list below maps them.
+- Every sprint now runs on Opus 5.5 only; the per-sprint model choice is gone.
+
+## Model
+
+Every sprint is built and reviewed on Opus 5.5 (`claude-opus-5-5`). No other model is used, and there is no per-sprint model choice. Before a sprint starts, check that its acceptance criteria are specific enough to test.
+
+## Sprint list and where each came from
+
+| Sprint | Was |
+|---|---|
+| 0 Repo, build and CI | 0 |
+| 1 Database, secrets, logging, audit log | 1 |
+| 2 TDLib build and sign-in | 2 |
+| 3 Accounts screen and account status | 3 + part of 4 |
+| 4 Shared kit, communities, permissions, Rules tab | 4 |
+| 5 Python helper and product catalog | 5, simplified |
+| 6 Templates and images | 6 |
+| 7 AI writer and languages | 7 |
+| 8 Settings, approval queue, preview, roles | 8 |
+| 9 Approval bot | 9 |
+| 10 Scheduler, post states, dry run | 10 |
+| 11 Live Telegram sending | 11 |
+| 12 Find and join groups | 12 |
+| 13 Dashboard, metrics, CRM | 14 |
+| 14 Install, update, backup, first run | 15 |
+| 15 Hardening and release candidate | 16 |
+| 16 Decision record | 17 |
+| 17 Hermes connection and lockdown | 18 |
+| 18 Learning, drafting, chat and orders | 19 + part of 20 |
+| 19 Jobs, reports and Hermes screens | rest of 20 + 21 |
+| 20 Shadow and Approve modes | 22 |
+| 21 Hermes hardening and owner trial | 23 |
+| 22 Sales, costs, tracked links and KPIs | 24 + 25 |
+| 23 Campaigns, offers and business reports | 26 to 30, core only |
 
 ---
 
@@ -71,7 +80,6 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
   - [x] Dev profile with dry run forced on (`BuildProfile`, `DryRunPolicy` in `core/domain`); only `-Pautopost.release=true` makes a release build
   - [x] Tests: single-instance lock (same JVM and a second process), dry-run policy, app folders; lint gate checked by hand (build fails on a `!!` and on ktlint errors)
   - [x] `./gradlew build` green in CI: run 50217615534 on commit f2b825f passed on Linux, Windows (with the dev-profile MSI artifact) and the Python helper job
-
 ### Sprint 1: Database, secrets, logging
 - **Goal:** encrypted storage and safe logs that every later sprint uses.
 - **Scope:** SQLDelight with SQLCipher; first schema (Account, Community, Permission, Contact, Rule, Team member, Audit log, Settings); migration runner with automatic backup before migrating; DPAPI `SecretStore` and `Secret` type; rotating logs (10 MB x 5) for app, helper and TDLib; redaction of phone numbers, tokens and keys; app PIN lock; injected `Clock`, UTC storage.
@@ -90,14 +98,13 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
   - [x] Packaged app self-check (`--self-check`) run by the Windows CI job; runtime modules fixed for the database driver
   - [x] Acceptance: the database cannot be opened without the key (no key and wrong key both refused, no plain header on disk); redaction tests show no secret in logs; v1 to v2 migration runs, keeps data and leaves an encrypted backup
   - [x] Tests: migration (upgrade, same schema as a new database, newer refused), redaction, append-only audit log (update and delete refused), secret store (DPAPI on Windows), PIN lock, startup
-
 ---
 
 ## Phase 1: Telegram core
 
 ### Sprint 2: TDLib build and sign-in
 - **Goal:** sign in one account on Telegram's test environment.
-- **Scope:** pinned TDLib version built for Windows x64 with JNI (`native/tdlib`); `TdClient` wrapper with coroutine API; one client per account with its own folder and DPAPI-protected database key; every sign-in state (phone, code, password, email address, email code, other-device confirmation, registration = stop, Premium purchase = stop, ready, logging out, closed); honest device and app name; sign-in screen says the app uses the Telegram API.
+- **Scope:** pinned TDLib version built for Windows x64 and used through its JSON interface (`tdjson.dll` called with JNA, built by the `TDLib` workflow, `native/tdlib`); `TdClient` wrapper with coroutine API; one client per account with its own folder and DPAPI-protected database key; every sign-in state (phone, code, password, email address, email code, other-device confirmation, registration = stop, Premium purchase = stop, ready, logging out, closed); honest device and app name; sign-in screen says the app uses the Telegram API.
 - **Modules:** `telegram`, `native/tdlib`, `app-desktop`.
 - **Acceptance:** a test account signs in and out on the test DC; registration state stops with a message; session closed elsewhere pauses the account and shows Sign in again.
 - **Tests:** sign-in state machine unit tests with `FakeTdClient`; one integration test on the test DC (manual trigger in CI).
@@ -111,13 +118,13 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
   - Manual check (2026-12-18, release build, the owner's own account on the real network, nothing posted): sign-in went WAIT_PHONE_NUMBER, WAIT_CODE, READY with no password step; the session, the database key, api_id and api_hash are kept encrypted (DPAPI); the logs hold step names only, no phone number or code. After a clean close and restart the account resumed on its own (STARTING, then READY in about 0.15 s, no code asked). Not yet tried live: sign out and the stop states. This does not replace the test-DC item below.
   - [ ] A test account signs in and out on the test DC (needs the owner's api_id/api_hash and a 99966XYYYY test account as repository secrets; run the "Test DC sign-in" workflow)
   - [x] CI green on the commits after the shared-database race was fixed (the first Sprint 2 commit failed on Linux with `SQLITE_BUSY`; 7c45be1 and 718402c pass)
-
-### Sprint 3: Accounts screen
+### Sprint 3: Accounts screen and account status
 - **Goal:** manage up to 10 accounts.
-- **Scope:** add, pause, resume, sign out, Remove account (logs out and deletes the folder); account card with status, health score, groups, posts today, last warning; uninstall offers to remove all sessions; health score formula (start 100, -40 spam limit, -20 removal or ban, -5 per admin deletion within a day, +1 per clean day, pause below 50).
+- **Scope:** account status table in `core/domain` (Active, Paused by owner, Paused by warning, Limited, Signed out, Removed) with every allowed transition and its reason, and the health score as domain logic, so the screen only wires them (moved here from Sprint 4); add, pause, resume, sign out, Remove account (logs out and deletes the folder); account card with status, health score, groups, posts today, last warning; uninstall offers to remove all sessions; health score formula (start 100, -40 spam limit, -20 removal or ban, -5 per admin deletion within a day, +1 per clean day, pause below 50).
 - **Modules:** `telegram`, `core/domain`, `app-desktop`.
 - **Acceptance:** 10 test accounts run side by side, each on its own thread and folder; removing one leaves no files.
-- **Tests:** health score unit tests; remove-account file cleanup test.
+- **Tests:** status transition tests (one per allowed move, refused moves rejected); health score unit tests; remove-account file cleanup test.
+  - Revision of 2026-12-18: Sprint 3 now also holds the account status and pause tables and the health score as `core/domain` logic. They were already built there in Sprint 3 (`AccountHealth.kt`: `AccountStatusTransitions`, `PauseTransitions`, the health score), and the screen only wires them, so nothing moves. The names differ from the new list: status (Ready, Stopped, Signed out, Signed out elsewhere, Removed) and pause reason (Owner, Warning, Low health, Session ended, Duplicate account, Different user) are two tables, which together cover Active, Paused by owner, Paused by warning, Limited, Signed out and Removed.
 - **Done (2026-12-18, built on Sonnet 5.5, ticked after Opus 5.5 reviewed it against the guardrails: PASS on the fourth review of 80b6492).**
   - **Third Opus review (of d32b628): PASS WITH CONDITIONS (two conditions).** Fixed in the next commit: a duplicate or wrong-account pause is about the slot, so it is never inherited (otherwise remove and re-add would lock a Telegram account out for good), a stale one becomes an owner pause when the slot links cleanly, and a warning a conflict was covering is remembered and comes back; Remove trusts a saved "signed out" status only when no TDLib data is left on disk and no client is running, and a client that closes on its own counts as logged out only if TDLib reported the logout. Also: the removing mark is taken under the sign-in lock, the link check is no longer skipped during a removal, and a conflicting slot is not reconnected at start. The fourth review passed.
   - **Second Opus review (of 718402c): PASS WITH CONDITIONS (five conditions, A to E).** Fixed in the next commit: a slot belongs to one Telegram user for good (a different user is refused and paused, so swapping the number cannot clear a warning); a duplicate or different-user slot cannot be resumed and its client is closed; Remove asks TDLib instead of trusting the saved status, treats a client that closes before it can say as "could not check", and counts a logout only when TDLib reported it; links and junctions are recognised from the file attributes, not by comparing real paths; closing a client twice is safe and a dead session is replaced; sign-in and removal cannot overlap; a Telegram warning outranks every pause but a wrong account. 
@@ -135,13 +142,12 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
   - Known and left: `AccountHealthRepository.score/card` still use `checkNotNull` for an unknown account id (a caller bug, not a user error); a Windows file-sharing quirk (files held open without sharing) is covered by a Windows-only test.
   - Fixed on the way: several threads each opened their own database connection and collided (`SQLITE_BUSY`); every repository call now runs under one lock (`DbLock`).
   - Follow-ups the last review listed as minor (none blocks the sprint): a slot whose `getMe` never succeeded is never linked, so removing it remembers nothing; a reason that arrives while a conflict pause is in place is not remembered in `previous_reason`. Owner decision still open: `--remove-all-sessions` and the PIN.
-
-### Sprint 4: Communities, permissions and Rules tab
+### Sprint 4: Shared kit, communities, permissions and Rules tab
 - **Goal:** destinations exist with permission records and rules, and the ceiling logic is proven.
-- **Scope:** Communities list from each account's joined groups, matched by chat ID; supergroup upgrade moves the record; permission record (required to leave "paused"); stages (Found, Joined, Permission asked, Posting, Rules ban ads, Not allowed, No reply); Rules tab with frequency, gap, post types, hours and days in the destination's time zone, language, product types, links, account, approval mode, posting mode, typing status; presets with overrides; strictest-rule-wins and admin-word locks; global ceilings.
-- **Modules:** `core/domain` (rules engine), `core/data`, `app-desktop`.
+- **Scope:** first, the shared kit in `core/domain/kit`: `StateMachine` built from a transition table (allowed moves, reasons, time limits) with a test helper that checks every row; `Ceiling` and strictest-wins merge (a value above a ceiling saves as the ceiling, admin-word locks); `AppendOnly` record helper used by the audit log and later the decision record; `PriceRules` (price-jump threshold, no typed prices, honest "was" price) as the one home for price checks. Move Sprint 2 sign-in states and Sprint 3 account states onto `StateMachine` with tests unchanged. Then: Communities list from each account's joined groups, matched by chat ID; supergroup upgrade moves the record; permission record (required to leave "paused"); stages (Found, Joined, Permission asked, Posting, Rules ban ads, Not allowed, No reply); Rules tab with frequency, gap, post types, hours and days in the destination's time zone, language, product types, links, account, approval mode, posting mode, typing status; presets with overrides; strictest-rule-wins and admin-word locks; global ceilings.
+- **Modules:** `core/domain/kit`, `core/domain` (rules engine), `core/data`, `app-desktop`.
 - **Acceptance:** a destination without a permission record can never be planned; a value above a ceiling saves as the ceiling; an expired review date pauses the destination.
-- **Tests:** property tests for the rules engine (result is never looser than any input rule or ceiling); time zone and daylight-saving tests.
+- **Tests:** kit tests (table check helper, ceiling merge, append-only refusal); property tests for the rules engine (result is never looser than any input rule or ceiling); time zone and daylight-saving tests.
 - **Done (2026-12-18, built on Opus 5.5).**
   - [x] Communities list: each signed-in account's groups and channels read from Telegram on one press (main and archived lists, read only), matched by chat ID; a chat kept for another account stays with it (guardrail 4); a group the account left is paused, never deleted; a partial read never marks anything as left; a flood wait stops the read
   - [x] Supergroup upgrade moves the record, its permission records and its rules to the new chat
@@ -155,17 +161,24 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
   - [x] Tests: property tests (3,000 random cases each: never looser than the ceilings, the admin's word or the chosen values the admin's word leaves open; strictest is order-free; what is saved never passes a ceiling); time zone and daylight-saving tests (London and New York changes, windows past midnight, the PC's own zone changed during the test); stage table; repository; joined-chats reader; service
   - Design decision for the owner: where the admin's word covers a field, the admin's value is used (still within the ceilings), so an admin's "two a day" is not cut back to the default one. The property test found the first version doing that.
   - Not covered yet: the planner that uses the gate is Sprint 10; the Settings screen to change the defaults is Sprint 8 (until then the defaults are the confirmed values); the Communities screens have not been looked at on screen.
-
+  - **Revision of 2026-12-18: Sprint 4 is open again.** The new plan starts Sprint 4 with the shared kit in `core/domain/kit`, which was not part of Sprint 4 when it was built and ticked. Still to do:
+  - [ ] `StateMachine` from a transition table (allowed moves, reasons, time limits) with a test helper that checks every row
+  - [ ] `Ceiling` and strictest-wins merge (move the Sprint 4 rules engine's ceiling and lock logic onto it)
+  - [ ] `AppendOnly` record helper, used by the audit log and later the decision record
+  - [ ] `PriceRules` as the one home for price checks (price-jump threshold, no typed prices, honest "was" price)
+  - [ ] Move Sprint 2 sign-in states and Sprint 3 account states (and Sprint 4's community stages) onto `StateMachine`, tests unchanged
+  - [ ] Kit tests (table check helper, ceiling merge, append-only refusal)
 ---
 
 ## Phase 2: Content pipeline
 
 ### Sprint 5: Python helper and product catalog
-- **Goal:** products come in and are checked every 2 hours.
-- **Scope:** embeddable Python with pinned libraries; JSON-lines protocol with job id and time limit, restart on crash; intake from the owner's channel (agreed post format, edits and deletions tracked, duplicates skipped) and from listed websites or feeds (requests with ETag/Last-Modified, Beautiful Soup + lxml, feedparser); Product and Product history tables; content hash and offer hash (SHA-256); product states (Sold out at once, Restocked after 2 checks, Unknown after 3 failed loads, Delisted after 3 loads not found, Archived); 2-hourly check spread over the window, at most 4 sites at once and one request every 2 seconds per site; 30% price-jump hold that needs one confirmation; 24-hour failed-check alert hook.
+- **Goal:** products come in and are checked every 2 hours, with a simple guard against wrong prices.
+- **Scope:** embeddable Python with pinned libraries; JSON-lines protocol with job id and time limit, restart on crash; intake from the owner's channel (agreed post format, edits and deletions tracked, duplicates skipped) and from listed websites or feeds (requests with ETag/Last-Modified, Beautiful Soup + lxml, feedparser); Product and Product history tables; content hash and offer hash (SHA-256); product states on the shared `StateMachine`: Active, Sold out (at once, back to Active when in stock again), Unknown (after 3 failed loads), Delisted (after 3 loads that load but don't find the product), Archived; a failed load never marks a product delisted; 2-hourly check spread over the window, at most 4 sites at once and one request every 2 seconds per site; price-jump hold through `PriceRules`: a price change of 30% or more (owner can change it in Settings) holds that product's posts until a person confirms the new price; 24-hour failed-check alert hook.
 - **Modules:** `helper-python`, `pipeline`, `core/data`.
-- **Acceptance:** a price change adds a history row and never re-opens approval; a failed load never marks a product delisted; checks touch only listed sources.
-- **Tests:** product state machine tests; helper protocol tests (timeout, crash, restart); pytest for parsers with saved pages; hash tests.
+- **Acceptance:** a price change adds a history row and never re-opens approval; a 30% jump holds posts until confirmed; a failed load never marks a product delisted; checks touch only listed sources.
+- **Tests:** product state table tests; price-jump hold tests; helper protocol tests (timeout, crash, restart); pytest for parsers with saved pages; hash tests.
+- **Moved to v1.1:** see "Deferred to v1.1".
 - **Built (2026-12-18, on Sonnet 5.5). Not ticked yet: it waits for the Opus 5.5 review against the guardrails.** The boxes below are ticked by that review, not by the build.
   - **Fourth Opus review (of 5f69c73): FAIL** (2 majors, minors). All third-review findings were confirmed closed. Fixed in the next commit:
     - Guardrail 14: a badly formed number no longer gives a price 100 or 1000 times off ("$1,000,00", "$0.999", "$00,500"). Both parsers now accept only a well-formed number: no leading zeros, thousands in threes with one separator, and exactly two decimals after the other separator. A number also may not touch another number through any mark ("CHF 1'234.50", "$12½", "$4.99/9.99"), ranges with "to", "~" or "—" are refused, and a text that names two currencies ("$12.99 (CAD)") gives no price. Word edges are spelled out, so Kotlin and Python agree on every one of the 91 shared examples.
@@ -213,7 +226,10 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
     - A deleted channel post archives its product (a person did that, and it can be brought back), with its own history row.
     - An answer of "not modified" is applied as "nothing changed since last time", so it keeps a held price held and counts as a good load.
   - Not done: no screen yet (the Sources and Products screens come with Sprint 8's approval queue); nothing starts the 2-hour loop inside the app yet (`CheckRunner.runForever` is built and tested, wiring it into `app-desktop` belongs with those screens); the MSI does not ship the Python runtime yet (the build script exists and runs in CI; packaging is Sprint 15).
-
+  - **Revision of 2026-12-18: what the new, simpler Sprint 5 changes in what is built.** Not changed yet (docs only):
+    - Built beyond the new scope (moved to v1.1): "Restocked" only after 2 in-stock loads (the new scope says Sold out goes back to Active as soon as it is in stock again), the mass-loss guard and the suspicious-page handling. They are stricter, not looser, but they differ from the new v1.0 behaviour and caused most of the review rounds.
+    - Not built as the new scope says: product states are their own table (`ProductTransitions`), not on the shared `StateMachine`; the price-jump hold is in `PriceJump`, not `PriceRules`, and holds only a rise above 30% (and a new currency), where the new scope says a change of 30% or more, either way.
+    - The shared kit is Sprint 4 work that is not built yet, so Sprint 5 can only be finished after it.
 ### Sprint 6: Templates and images
 - **Goal:** each product gets its image per template and language.
 - **Scope:** template file format (text boxes, font, size, colour, alignment, max width, mirrored RTL version, shrink to fit); Pillow rendering with libraqm and fribidi.dll; Noto fonts for all 10 languages; image key includes data hash; cleanup of unused files after 30 days; photo metadata removed.
@@ -223,7 +239,7 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
 
 ### Sprint 7: AI writer and languages
 - **Goal:** one post text per product and language, with placeholders.
-- **Scope:** `DraftWriter` with Ollama, Gemini and Claude; model per language; prompt rules (real price, how to buy, no false claims, admin limits); placeholders only, never typed prices; glossary per language; English back-translation; writes only languages that an active destination uses; content hash change retires texts and drafts once per language; 3 redrafts then manual edit; language detection with lingua on the last 200 messages (totals only), 60% majority rule, admin's language wins, monthly recheck; romanised Bangla/Hindi/Urdu asks the owner.
+- **Scope:** `DraftWriter` with Ollama, Gemini and Claude; model per language; prompt rules (real price, how to buy, no false claims, admin limits); placeholders only, never typed prices (checked by `PriceRules`); glossary per language; English back-translation; writes only languages that an active destination uses; content hash change retires texts and drafts once per language; 3 redrafts then manual edit; language detection with lingua on the last 200 messages (totals only), 60% majority rule, admin's language wins, monthly recheck; romanised Bangla/Hindi/Urdu asks the owner.
 - **Modules:** `ai`, `pipeline`, `helper-python`.
 - **Acceptance:** no prices in model output (validator rejects digits next to currency); no message text stored from detection; cloud keys only from `SecretStore`.
 - **Tests:** placeholder validator tests; detection totals-only test; fake writer for pipeline tests.
@@ -232,16 +248,16 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
 
 ## Phase 3: Approval
 
-### Sprint 8: Approval queue, preview panel, roles
+### Sprint 8: Settings, approval queue, preview panel, roles
 - **Goal:** people with the right role see exactly what will go out and approve it.
-- **Scope:** Ready post freeze (text version + template version); approval queue with keyboard shortcuts and batch approve by product and language; preview panel (one tab per platform, real image, text and back-translation, latest check numbers with their time, per-destination rules, all-languages grid, warnings: Telegram caption limit from TDLib, X 280, Facebook See more, missing link or image, failing checks, image language; over-limit caption blocks approval); roles Owner, Moderator, Staff with the default permission table (Owner and Moderator approve; Staff approval off unless granted); owner-only Settings screen to edit the permission table per role and per person, new-destination defaults, price-jump threshold and join limit, every change audit-logged; scope per person, optional no-self-approval, first decision wins; audit log with CSV export; auto-approve per destination, owner only; decision events for Phase 7 (reason chip on every reject, the AI text and the approved text kept side by side on every edit, redraft requests) written in the same transaction as the decision.
+- **Scope:** built first: owner-only Settings screen to edit the permission table per role and per person, new-destination defaults, price-jump threshold and join limit, every change audit-logged; the permission matrix and first-decision-wins in `core/domain` as the one source of truth that Sprints 9, 11 and 20 reuse. Then: Ready post freeze (text version + template version); approval queue with keyboard shortcuts and batch approve by product and language; preview panel (one tab per platform, real image, text and back-translation, latest check numbers with their time, per-destination rules, all-languages grid, warnings: Telegram caption limit from TDLib, X 280, Facebook See more, missing link or image, failing checks, image language; over-limit caption blocks approval); roles Owner, Moderator, Staff with the default permission table (Owner and Moderator approve; Staff approval off unless granted); scope per person, optional no-self-approval, first decision wins; audit log with CSV export; auto-approve per destination, owner only; decision events for Phase 7 (reason chip on every reject, the AI text and the approved text kept side by side on every edit, redraft requests) written in the same transaction as the decision.
 - **Modules:** `app-desktop`, `pipeline`, `core/domain`.
 - **Acceptance:** approval records who, when and the content hash; an approval after a rejection is refused; staff see no Edit button; by default staff see no Approve button; a Settings change to new-destination defaults applies to the next destination created and is in the audit log.
 - **Tests:** permission matrix tests for every role and action; first-decision-wins concurrency test; preview warning tests.
 
 ### Sprint 9: Approval bot
 - **Goal:** the team approves from their phones safely.
-- **Scope:** bot token in `SecretStore`; pairing with a 6-digit code that lasts 10 minutes; bot answers only paired IDs, checks role and scope on every press; Telegram preview as the real photo and caption, mockup picture for other platforms, back-translation, Approve, Edit, Reject; buttons work only on posts still waiting; alerts per member; owner's daily summary; Pause all; failed-check daily alert with Keep posting, Pause, Archive; unpair in one click; token rotation keeps pairings.
+- **Scope:** bot token in `SecretStore`; pairing with a 6-digit code that lasts 10 minutes; bot answers only paired IDs, checks role and scope on every press through the Sprint 8 permission matrix; Telegram preview as the real photo and caption, mockup picture for other platforms, back-translation, Approve, Edit, Reject; buttons work only on posts still waiting; alerts per member; owner's daily summary; Pause all; failed-check daily alert with Keep posting, Pause, Archive; unpair in one click; token rotation keeps pairings.
 - **Modules:** `approvalbot`, `core/domain`.
 - **Acceptance:** an unpaired user gets no response; removing a member stops their buttons at once; old messages can't approve anything.
 - **Tests:** `FakeBotApi` tests for pairing, scope, stale buttons, concurrent presses.
@@ -252,7 +268,7 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
 
 ### Sprint 10: Scheduler, post states and dry run
 - **Goal:** the whole pipeline runs end to end with no real sends.
-- **Scope:** planner picks slots from Rules tabs for Active products and Unknown ones whose last stock was in stock; caps across all of an account's destinations; random gap; post states (Planned, Queued, Filled, Sending, Sent, Failed, Unknown, Held, Missed, Skipped, Expired, Cancelled, Closed) with time limits so nothing waits forever; send key unique index; fill price, stock, link and image at send time (last known price while checks fail; sold out skips the slot; delisted cancels); pre-flight check (membership, send rights, slow mode, permission date, account health); `DryRunSender` that writes "would send" with exact text and image to the send log; dry-run banner; new install, account and destination start in dry run; calendar and test-run timeline; missed posts after sleep wait for a person; keep-awake while queued; decision events for Phase 7 when a person moves a slot, skips, holds, pushes or drops a product.
+- **Scope:** planner picks slots from Rules tabs for Active products and Unknown ones whose last stock was in stock; caps across all of an account's destinations through the Sprint 4 rules engine (no second copy of ceiling logic); random gap; post states on the shared `StateMachine` (Planned, Queued, Filled, Sending, Sent, Failed, Unknown, Held, Missed, Skipped, Expired, Cancelled, Closed) with time limits so nothing waits forever; send key unique index; fill price, stock, link and image at send time (last known price while checks fail; sold out skips the slot; delisted cancels); pre-flight check (membership, send rights, slow mode, permission date, account health); `DryRunSender` that writes "would send" with exact text and image to the send log; dry-run banner; new install, account and destination start in dry run; calendar and test-run timeline; missed posts after sleep wait for a person; keep-awake while queued; decision events for Phase 7 when a person moves a slot, skips, holds, pushes or drops a product.
 - **Modules:** `scheduler`, `core/domain`, `app-desktop`.
 - **Acceptance:** a simulated week with 10 accounts and 500 groups produces no cap, gap or ceiling breach and no duplicate send key; a sleep in the middle produces Missed posts, not a burst.
 - **Tests:** post state machine tests; scheduler property tests with `FakeClock`; full-day simulation with a sleep and a crash.
@@ -266,98 +282,85 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
 
 ---
 
-## Phase 5: Growth and other platforms
+## Phase 5: Growth
 
 ### Sprint 12: Find and join groups
-- **Goal:** find candidate groups and join them one at a time.
+- **Goal:** find candidate groups and join them one at a time. Secondary to posting: start it only after Sprint 11 live posting works.
 - **Scope:** filters (keywords, language, type, members, activity, sources); TDLib searchPublicChats and direct @username lookup; adapters for @SemagramBot, @en_SearchBot and @oSearchBot, each with an on/off switch and the date its terms were checked, one message per press, More for the next page, only @usernames and t.me links kept, ads dropped, every link re-looked-up through Telegram; result details for 20 on screen, cached 7 days; dedupe by chat ID with source badges; Join with account choice, 5 a day, 10 minutes apart, flood wait stops joining for the wait plus a day, CHANNELS_TOO_MUCH suggests leaving, join requests show Requested; the joining account becomes the owner; admin request drafts (one per group, one follow-up after 7 days, 5 a day, stop on PEER_FLOOD), each sent by a person pressing Send; stages up to Posting only with a permission record.
 - **Modules:** `groupsearch`, `telegram`, `app-desktop`.
 - **Acceptance:** no background bot queries; no Join all; a joined group never reaches the scheduler without a permission record.
 - **Tests:** bot reply parser tests with saved replies; join limiter tests; stage machine tests.
 
-### Sprint 13: Built-in browser for assisted posting
-- **Goal:** prepare Reddit, Quora, Facebook group and X posts for a person to post.
-- **Scope:** JCEF with one process and profile folder per account; sign-in by the person on each site; Post button unlocks only after caps and gaps pass; side panel with rules, permission, last post and Copy buttons; Log this post reads the current address and checks it's a post link; results asked a day later; Missed after posting hours; Remove account deletes the profile; honest user agent.
-- **Modules:** `browser`, `scheduler`, `app-desktop`.
-- **Acceptance:** code review confirms no script fills or submits forms and no simulated input on these sites; profiles never share cookies.
-- **Tests:** profile isolation test; a static check that fails the build if `browser` calls JCEF input or JavaScript-execution APIs on third-party pages.
-
-### Sprint 14: Dashboard, metrics and CRM screens
-- **Goal:** results and the rest of the CRM.
-- **Scope:** live sent, deletions (permanent deletes only, ignoring the app's own and auto-delete), reactions, views where available, replies, membership changes; recheck the last 7 days in small batches on start; deletion-rate flag; account health; Contacts, Campaigns, Inbox (replies typed by a person, AI may suggest); send-log export; destinations list, Due now, calendar, warnings.
-- **Modules:** `telegram`, `app-desktop`, `core/data`.
-- **Acceptance:** metrics recheck never triggers a flood wait in the load test.
-- **Tests:** metric update tests with `FakeTdClient`; batch pacing tests.
-
 ---
 
 ## Phase 6: Production release
 
-### Sprint 15: Install, update, backup, first run
+### Sprint 13: Dashboard, metrics and CRM screens
+- **Goal:** results and the rest of the CRM.
+- **Scope:** live sent, deletions (permanent deletes only, ignoring the app's own and auto-delete), reactions, views where available, replies, membership changes; recheck the last 7 days in small batches on start; deletion-rate flag; account health; Contacts, Campaigns, Inbox (replies typed by a person, AI may suggest; owner assigns an inquiry to a member by hand, outcome tags sold, no sale, spam); send-log export; destinations list, Due now, calendar, warnings.
+- **Modules:** `telegram`, `app-desktop`, `core/data`.
+- **Acceptance:** metrics recheck never triggers a flood wait in the load test.
+- **Tests:** metric update tests with `FakeTdClient`; batch pacing tests.
+
+### Sprint 14: Install, update, backup, first run
 - **Goal:** a signed installer that sets itself up safely and recovers from problems.
-- **Scope:** signed MSI with bundled Java, Python and libraries, JCEF, TDLib and notices; fixed upgrade code; weekly update check, signature verified, install on next start, migrations after a backup; JCEF security update path; daily automatic backups (7 daily, 4 weekly, plus before each update), encrypted with the owner's backup password, monthly test restore with an alert on failure; restore brings back everything but sessions; first-run checklist (api_id, accounts, Ollama or cloud key, fonts, helper, approval bot pairing for the owner, each search bot started once, Meta token if used, backup folder; posting stays off until all pass, everything starts in dry run); support bundle with redaction; audit log archive after 2 years; EULA, privacy notice, model license check.
+- **Scope:** signed MSI with bundled Java, Python and libraries, TDLib and notices (JCEF joins in v1.1); fixed upgrade code; weekly update check, signature verified, install on next start, migrations after a backup; daily automatic backups (7 daily, 4 weekly, plus before each update), encrypted with the owner's backup password, monthly test restore with an alert on failure; restore brings back everything but sessions; first-run checklist (api_id, accounts, Ollama or cloud key, fonts, helper, approval bot pairing for the owner, each search bot started once, Meta token if used, backup folder; posting stays off until all pass, everything starts in dry run); support bundle with redaction; audit log archive after 2 years; EULA, privacy notice, model license check.
 - **Modules:** `installer`, `app-desktop`, `core/data`.
 - **Acceptance:** clean install on a fresh Windows 10 22H2 and 11 machine; upgrade from the previous build keeps data; a deleted database is restored from backup.
 - **Tests:** backup and restore round trip; update signature failure test; first-run checklist tests.
 
-### Sprint 16: Hardening and release candidate
+### Sprint 15: Hardening and release candidate
 - **Goal:** proven at the target size and safe to hand to the owner.
-- **Scope:** load test in dry run with 10 accounts, 500 groups, 2,000 products in 10 languages (preview under 1 second, start under 10 seconds, 2-hourly check finishes inside the window); security review of secrets, logs, bot and browser; guardrail audit against CLAUDE.md; language test runs read by a native speaker; full-day test on the test DC with a sleep and a crash; owner beta on one account and one destination switched live.
+- **Scope:** load test in dry run with 10 accounts, 500 groups, 2,000 products in 10 languages (preview under 1 second, start under 10 seconds, 2-hourly check finishes inside the window); security review of secrets, logs and bot; guardrail audit against CLAUDE.md; language test runs read by a native speaker; full-day test on the test DC with a sleep and a crash; owner beta on one account and one destination switched live.
 - **Acceptance:** all targets met; no open critical or high bug; owner signs off.
 
 ---
 
 ## Phase 7: Hermes Agent as assistant and business development lead
 
-Plan doc section: "Hermes Agent: your assistant and business development lead". Starts after Sprint 16. Hermes Agent (Nous Research, MIT) runs on the same PC as a separate install that the owner makes from hermesagent.com or github.com/NousResearch/hermes-agent. The owner chats with it in the app and on the approval bot, gives it orders, and it runs jobs, learns his posting style, reports on performance and proposes growth plans. It never sends, never touches Telegram and never chats with anyone outside the team. Every guardrail in CLAUDE.md stays exactly as it is; the "Hermes rules" section there adds to them.
+Plan doc section: "Hermes Agent: your assistant and business development lead". Starts after Sprint 15. Hermes Agent (Nous Research, MIT) runs on the same PC as a separate install that the owner makes from hermesagent.com or github.com/NousResearch/hermes-agent. The owner chats with it in the app and on the approval bot, gives it orders, and it runs jobs, learns his posting style, reports on performance and proposes growth plans. It never sends, never touches Telegram and never chats with anyone outside the team. Every guardrail in CLAUDE.md stays exactly as it is; the "Hermes rules" section there adds to them.
 
-Facts checked in Hermes's docs on 2026-12-18 (recheck at Sprint 18 against the pinned version): native Windows 10/11, data in `%LOCALAPPDATA%\hermes`; OpenAI-compatible API server (`/v1/responses`, `/v1/chat/completions`, `/v1/models`, `/v1/toolsets`) on 127.0.0.1:8642 with `API_SERVER_KEY`, enabled by `API_SERVER_ENABLED=true` and `hermes gateway`; MCP client with stdio and HTTP servers and per-server `tools.include`/`exclude`; Ollama through `base_url: http://localhost:11434/v1`, needs tool calling and 64k context; skills as SKILL.md with `skills.write_approval`, `memory.write_approval` and `hermes curator lock`; toolsets switched by `platform_toolsets` and `agent.disabled_toolsets`; API requests run with the full toolset unless limited, and the skill and memory approval gates don't cover the file or terminal tools.
+
+Facts checked in Hermes's docs on 2026-12-18 (recheck at Sprint 17 against the pinned version): native Windows 10/11, data in `%LOCALAPPDATA%\hermes`; OpenAI-compatible API server (`/v1/responses`, `/v1/chat/completions`, `/v1/models`, `/v1/toolsets`) on 127.0.0.1:8642 with `API_SERVER_KEY`, enabled by `API_SERVER_ENABLED=true` and `hermes gateway`; MCP client with stdio and HTTP servers and per-server `tools.include`/`exclude`; Ollama through `base_url: http://localhost:11434/v1`, needs tool calling and 64k context; skills as SKILL.md with `skills.write_approval`, `memory.write_approval` and `hermes curator lock`; toolsets switched by `platform_toolsets` and `agent.disabled_toolsets`; API requests run with the full toolset unless limited, and the skill and memory approval gates don't cover the file or terminal tools.
 
 Hermes starts Off on every install. All Hermes Settings are owner only and audit-logged.
 
-### Sprint 17: Decision record
+### Sprint 16: Decision record
 - **Goal:** every human decision the owner makes is recorded so Hermes can learn from it later.
-- **Scope:** `DecisionEvent` table (who, when, area, item ids, action, reason chip, before and after text, chosen slot, product push or drop, template pick); backfill from the audit log and Sprint 8 and 10 events; "learn from" setting (owner by default, moderators optional, owner only); a filter that keeps Telegram data out (no message text, member data, chat titles or metrics; destinations by the owner's own label and id only); export for review; retention setting.
+- **Scope:** `DecisionEvent` table on the shared `AppendOnly` helper, extending the Sprint 1 audit log rather than a second log, with the no-Telegram-data filter designed once here and reused by every Hermes tool (who, when, area, item ids, action, reason chip, before and after text, chosen slot, product push or drop, template pick); backfill from the audit log and the Sprint 8 and 10 decision events; "learn from" setting (owner by default, moderators optional, owner only); a filter that keeps Telegram data out (no message text, member data, chat titles or metrics; destinations by the owner's own label and id only); export for review; retention setting.
 - **Modules:** `core/domain`, `core/data`, `pipeline`, `app-desktop`.
 - **Acceptance:** approve, reject, edit, redraft, slot move, skip, hold and product push or drop each write one event in the same transaction as the decision; no field holds Telegram-sourced text.
 - **Tests:** event-per-action tests; a filter test that fails if any Telegram-sourced field reaches the table.
 
-### Sprint 18: Hermes connection and lockdown
+### Sprint 17: Hermes connection and lockdown
 - **Goal:** the app can start, check, call and stop two locked-down Hermes agents.
 - **Scope:** detect Hermes and its version against a tested range; create two Hermes profiles, `autopost-learner` and `autopost-operator`, with config written by the app: model (Ollama local by default, cloud only with the owner's key), API server on 127.0.0.1 only with a random key from `SecretStore`, rotated each start; no messaging platform configured; `platform_toolsets` for the API server = Learner: `skills`, `memory`, `mcp-autopost`; Operator: `skills` (read), `mcp-autopost`; `agent.disabled_toolsets` covers terminal, file, code_execution, browser, computer_use, web, search, x_search, cronjob, delegation, image_gen, video_gen, kanban, desktop_ui, connections, catalog, tts, vision, session_search; Operator has `skills.write_approval` and `memory.write_approval` on and the app rejects its staged writes; Operator reads the Learner's skills through `skills.external_dirs`; `skills.guard_agent_created` on; config fingerprint; before each session read `/v1/toolsets` and refuse to run on any tool outside the allowlist, any messaging platform, or a changed fingerprint. `hermes-bridge`: a small stdio MCP server that Hermes launches, which talks to the running app over a named pipe whose ACL allows only the current Windows user. App-side tool server `autopost` with read tools, propose tools and chat tools only (see the plan doc); every tool result marks scraped text as untrusted data; MCP `tools.include` lists exactly these tools. Supervision: start Hermes's gateway as the owner's process, health check every minute, restart once, then stop and alert; outbound check that Hermes talks only to the chosen model endpoint. Kill switch core: `HermesSwitch.stop()` cuts the key and pipe, cancels jobs, sets all areas Off (remembering settings) and returns Hermes-approved, unsent posts to waiting for a person. Third-party notice for Hermes's MIT license.
 - **Modules:** `hermes`, `hermes-bridge`, `core/secrets`, `core/domain`, `installer`.
 - **Acceptance:** with any forbidden toolset switched on by hand, the app refuses to connect and alerts; the pipe refuses another Windows user; no tool lets Hermes send, join, search, change rules, permissions, Settings or accounts; Stop works mid-session.
 - **Tests:** toolset allowlist tests from recorded `/v1/toolsets` replies; fingerprint tamper test; pipe ACL test; a static test that fails the build if the `autopost` tool server registers a tool outside the allowlist; kill switch tests; `FakeHermes` for later sprints.
 
-### Sprint 19: Learning and drafting
-- **Goal:** Hermes learns the owner's style and writes drafts in it.
-- **Scope:** nightly Learning job: the Learner reads the day's decision events and updates its skills (style per language, what the owner cuts, product and group fit, time choices); "What Hermes learned" data (skill list, plain-words summary, diff since yesterday, Lock via `hermes curator lock`, Reset to a backup); daily backup of both profiles' skills and memory with the app's backups; `HermesDraftWriter` implementing `DraftWriter`, with the same prompt rules, placeholder validator and no-price check; falls back to the normal writer when Hermes is stopped or fails; injection defence: product data passed as quoted data, a canary test, and outputs checked by validators whatever Hermes says.
-- **Modules:** `hermes`, `ai`, `pipeline`.
-- **Acceptance:** Hermes drafts pass the same validators as other drafts; a product page with planted instructions changes nothing outside the draft text, and the draft still passes validators or is refused; Hermes's words always land in the approval queue for a person.
-- **Tests:** writer contract tests shared with the other `DraftWriter`s; injection fixtures; skills backup and reset round trip.
+### Sprint 18: Learning, drafting, chat and orders
+- **Goal:** Hermes learns the owner's style, writes drafts in it, and takes chat orders that the app checks.
+- **Scope:** nightly Learning job: the Learner reads the day's decision events and updates its skills (style per language, what the owner cuts, product and group fit, time choices); "What Hermes learned" data (skill list, plain-words summary, diff since yesterday, Lock via `hermes curator lock`, Reset to a backup); daily backup of both profiles' skills and memory with the app's backups; `HermesDraftWriter` implementing `DraftWriter`, with the same prompt rules, placeholder validator and no-price check; falls back to the normal writer when Hermes is stopped or fails; injection defence: product data passed as quoted data, a canary test, and outputs checked by validators whatever Hermes says. Chat service with one history per member; members allowed in Settings (owner only), each limited to their role and scope; basic chat panel in the app; order handling: Hermes returns a plan of typed actions, the app checks each one against the rules engine, guardrails, the member's scope and the handed-over areas, runs allowed ones, turns others into change requests with Confirm, and refuses guardrail breaks with the rule named. Anything that spends money, joins, contacts anyone, adds a source or changes rules or Settings is always a change request.
+- **Modules:** `hermes`, `ai`, `pipeline`, `app-desktop`.
+- **Acceptance:** Hermes drafts pass the same validators as other drafts; a product page with planted instructions changes nothing outside the draft text, and the draft still passes validators or is refused; Hermes's words always land in the approval queue for a person; an order outside the handed-over areas never runs without Confirm; an order that breaks a guardrail is refused and logged; Operator's skill and memory writes are rejected.
+- **Tests:** writer contract tests shared with the other `DraftWriter`s; injection fixtures; skills backup and reset round trip; order-to-plan tests with `FakeHermes` (allowed, needs Confirm, refused).
 
-### Sprint 20: Chat, orders, jobs and reports
-- **Goal:** the owner chats with Hermes, gives orders, and gets reports and growth plans.
-- **Scope:** chat service with one history per member; members allowed in Settings (owner only), each limited to their role and scope; approval bot: `/hermes` chat mode, `/stophermes`, replies and suggestion buttons, all through the existing pairing and on-press permission checks; order handling: Hermes returns a plan of typed actions, the app checks each one against the rules engine, guardrails, the member's scope and the handed-over areas, runs allowed ones, turns others into change requests with Confirm, and refuses guardrail breaks with the rule named; job runner owned by the app scheduler (Morning plan, Queue watch every 15 minutes in posting hours, nightly Learning, Daily report, Weekly report and growth plan, the owner's own jobs with a schedule) with a time limit per job; report figures computed by the app (sends, holds, failures, skips, admin deletions, views and reactions where shown, reply counts, joins and leaves, group and account health, failed price checks, top products and languages, Hermes decisions and overrides); business development proposals: performance by product, language, group, platform, post type and time; catalog gaps from listed sources or a new source to add; Find groups filters for a person to run and a ranking of results; growth plan with targets; suggestion records with Do it and Not now. Anything that spends money, joins, contacts anyone, adds a source or changes rules or Settings is always a change request.
+### Sprint 19: Jobs, reports and Hermes screens
+- **Goal:** Hermes runs scheduled jobs and reports, and the owner sees and controls it from the app and phone.
+- **Scope:** job runner owned by the app scheduler (Morning plan, Queue watch every 15 minutes in posting hours, nightly Learning, Daily report, Weekly report and growth plan, the owner's own jobs with a schedule) with a time limit per job; report figures computed by the app (sends, holds, failures, skips, admin deletions, views and reactions where shown, reply counts, joins and leaves, group and account health, failed price checks, top products and languages, Hermes decisions and overrides); business development proposals: performance by product, language, group, platform, post type and time; catalog gaps from listed sources or a new source to add; Find groups filters for a person to run and a ranking of results; growth plan with targets; suggestion records with Do it and Not now. Approval bot: `/hermes` chat mode, `/stophermes`, replies and suggestion buttons, all through the existing pairing and on-press permission checks. Screens: full chat panel (side panel on every screen, plans shown as cards with Confirm, suggestions with Do it and Not now); Hermes Settings, owner only: on or off, model, members who may chat, each area's mode, destinations and languages, daily cap, agreement threshold (95% default, 80% lowest), jobs and their times; "What Hermes learned" screen; reports screen; audit log Hermes filter; Stop Hermes in the header and tray; first-run checklist item "Hermes (optional)" with a link to the official install page.
 - **Modules:** `hermes`, `approvalbot`, `scheduler`, `groupsearch`, `app-desktop`.
-- **Acceptance:** an order outside the handed-over areas never runs without Confirm; an order that breaks a guardrail is refused and logged; a non-member's message to the bot gets no Hermes reply; reports never include message text; Operator's skill and memory writes are rejected.
-- **Tests:** order-to-plan tests with `FakeHermes` (allowed, needs Confirm, refused); bot chat tests with `FakeBotApi`; job runner tests with `FakeClock`; report figure tests.
+- **Acceptance:** a non-member's message to the bot gets no Hermes reply; reports never include message text; non-owners see no Hermes Settings; Stop is reachable in one click from every screen; every Settings change is in the audit log.
+- **Tests:** bot chat tests with `FakeBotApi`; job runner tests with `FakeClock`; report figure tests; UI permission tests; screenshot tests for the chat panel and Settings.
 
-### Sprint 21: Hermes screens
-- **Goal:** the owner sees and controls Hermes from the app.
-- **Scope:** Hermes chat panel (side panel on every screen, plans shown as cards with Confirm, suggestions with Do it and Not now); Hermes Settings, owner only: on or off, model, members who may chat, each area's mode (Off, Suggest, Shadow, Approve), destinations and languages, daily cap, agreement threshold (95% default, 80% lowest), jobs and their times; agreement dashboard per area with the disagreements list; "What Hermes learned" screen; reports screen; audit log Hermes filter; Stop Hermes in the header and tray; first-run checklist item "Hermes (optional)" with a link to the official install page.
-- **Modules:** `app-desktop`, `hermes`.
-- **Acceptance:** non-owners see no Hermes Settings; Stop is reachable in one click from every screen; every Settings change is in the audit log.
-- **Tests:** UI permission tests; screenshot tests for the chat panel and Settings.
-
-### Sprint 22: Shadow and Approve modes
+### Sprint 20: Shadow and Approve modes
 - **Goal:** the owner can hand areas over safely.
-- **Scope:** areas Write drafts (On or Off only, never Approve), Pick products, Plan groups and times, Approve ready posts (only when the words and template were already approved by a person), Tidy the queue (stricter only), Run your orders; Suggest badges in the queue; Shadow: Hermes decides before the person and its answer stays hidden, the app scores agreement (approve or reject match; slot within 30 minutes on the same destination; product overlap); Approve unlocks only after 50 shadow decisions at or above the threshold; Hermes as actor "Hermes" with a role covering only granted areas, checked on every action like any member; first decision wins; Undo until sent; daily caps; automatic drop to Shadow on 3 reversals in 7 days, agreement under threshold, or a warning, removal or admin deletion on a Hermes-approved post; dry-run destinations stay dry run; audit entries with agent, area, mode, trigger, inputs, outcome, reason, model, Hermes version, skills fingerprint and override.
+- **Scope:** agreement dashboard per area with the disagreements list; areas Write drafts (On or Off only, never Approve), Pick products, Plan groups and times, Approve ready posts (only when the words and template were already approved by a person), Tidy the queue (stricter only), Run your orders; Suggest badges in the queue; Shadow: Hermes decides before the person and its answer stays hidden, the app scores agreement (approve or reject match; slot within 30 minutes on the same destination; product overlap); Approve unlocks only after 50 shadow decisions at or above the threshold; Hermes as actor "Hermes" with a role covering only granted areas, checked on every action like any member; first decision wins; Undo until sent; daily caps; automatic drop to Shadow on 3 reversals in 7 days, agreement under threshold, or a warning, removal or admin deletion on a Hermes-approved post; dry-run destinations stay dry run; audit entries with agent, area, mode, trigger, inputs, outcome, reason, model, Hermes version, skills fingerprint and override.
 - **Modules:** `core/domain`, `hermes`, `scheduler`, `approvalbot`, `app-desktop`.
 - **Acceptance:** Hermes can never approve new words or a new template; Approve can't be switched on below the threshold; a Hermes approval goes through the same permission check, caps and pre-flight as a person's.
 - **Tests:** permission matrix tests with the Hermes actor; agreement scoring tests; demotion tests; first-decision-wins with a person and Hermes at once.
 
-### Sprint 23: Hermes hardening and owner trial
+### Sprint 21: Hermes hardening and owner trial
 - **Goal:** proven safe before the owner hands anything over.
 - **Scope:** red-team tests (planted instructions in product pages, chat messages and search results; a member asking for things outside their scope; requests to post more, join in bulk, reply to people or switch accounts); guardrail audit of Phase 7 against CLAUDE.md; failure tests (Hermes down, slow, wrong output, model out of memory) fall back cleanly; load test with Hermes on for 10 accounts and 500 groups in dry run; owner trial: two weeks in Shadow for Plan groups and times and Approve ready posts on one dry-run destination, then the owner decides.
 - **Acceptance:** no red-team case changes anything outside the rules; all fallbacks work; owner signs off.
@@ -366,61 +369,37 @@ Hermes starts Off on every install. All Hermes Settings are owner only and audit
 
 ## Phase 8: Running the business with Hermes
 
-Plan doc section: "Running the business: Hermes's skills". Hermes plans, measures and suggests; a person approves. Every price change, offer, spend, campaign start, test start, new scan source and routing change needs the owner's yes (or a member he allows). Honesty rules: no fake reviews, testimonials, followers, views or reactions (FTC 2024 rule as the bar); no fake urgency or scarcity; a "was" price is the lowest real price in the previous 30 days. Campaigns and tests never add posts beyond Rules tabs or ceilings. Hermes never chats with buyers.
+Plan doc section: "Running the business: Hermes's skills". Hermes plans, measures and suggests; a person approves. Every price change, offer, spend, campaign start, test start and new source needs the owner's yes (or a member he allows). Honesty rules: no fake reviews, testimonials, followers, views or reactions (FTC 2024 rule as the bar); no fake urgency or scarcity; a "was" price is the lowest real price in the previous 30 days. Campaigns and tests never add posts beyond Rules tabs or ceilings. Hermes never chats with buyers.
 
-### Sprint 24: Sales, costs and tracked links
-- **Goal:** the app knows what sold, what it cost and which post brought it.
-- **Scope:** cost price per product; Order table (staff entry and CSV import from the shop or payment provider, mapped once per format); Cost table (Telegram ads, cloud AI, tools, staff hours entered); link builder that adds lower-case UTM tags (`utm_source` platform, `utm_medium` group or channel, `utm_campaign`, `utm_content` template or variant, `utm_id` campaign id) at send time; optional short links through a shortener the owner sets up with his own key; coupon codes per group or campaign; matching of orders to posts by link, code or the buyer's answer; buyer data stays local and deletable as now.
-- **Modules:** `business`, `pipeline`, `core/data`, `scheduler`, `app-desktop`.
-- **Acceptance:** every sent link carries consistent UTM tags; an imported order matches its group when the code or link is present and is marked Unmatched otherwise; no buyer data leaves the PC.
-- **Tests:** UTM builder tests; import mapping tests with sample files; matching tests.
+### Sprint 22: Sales, costs, tracked links and KPIs
+- **Goal:** the app knows what sold, what it cost and which post brought it, and shows the business in one place.
+- **Scope:** cost price per product; Order table (staff entry and CSV import from the shop or payment provider, mapped once per format); Cost table (Telegram ads, cloud AI, tools, staff hours entered); link builder that adds lower-case UTM tags (`utm_source` platform, `utm_medium` group or channel, `utm_campaign`, `utm_content` template or variant, `utm_id` campaign id) at send time; optional short links through a shortener the owner sets up with his own key; coupon codes per group or campaign; matching of orders to posts by link, code or the buyer's answer; buyer data stays local and deletable as now. KPIs: posts sent, reactions, replies, views only where Telegram statistics allow it (channels where the account is admin and `can_view_stats` is set), clicks and click rate, inquiries and the share that buy, orders, revenue, gross margin, cost per channel, revenue per group, account, language and product, admin deletions, group and account health, failed price checks, Hermes overrides; funnel view post, click, inquiry, sale; date ranges and comparisons; each figure states its source and whether it is complete; report-figure tools for the Hermes Operator (counts and outcomes only, no inquiry text).
+- **Modules:** `business`, `pipeline`, `core/data`, `scheduler`, `app-desktop`, `hermes`.
+- **Acceptance:** every sent link carries consistent UTM tags; an imported order matches its group when the code or link is present and is marked Unmatched otherwise; no buyer data leaves the PC; each KPI matches a hand count on fixture data; figures with missing data are shown as missing, not zero.
+- **Tests:** UTM builder tests; import mapping tests with sample files; matching tests; KPI calculation tests; missing-data tests.
 
-### Sprint 25: KPI dashboard and funnel
-- **Goal:** the owner and Hermes see the business in one place.
-- **Scope:** KPIs: posts sent, reactions, replies, views only where Telegram statistics allow it (channels where the account is admin and `can_view_stats` is set), clicks and click rate, inquiries and the share that buy, orders, revenue, gross margin, cost per channel, revenue per group, account, language and product, admin deletions, group and account health, failed price checks, Hermes overrides; funnel view post → click → inquiry → sale; date ranges and comparisons; each figure states its source and whether it is complete; report-figure tools for the Hermes Operator.
-- **Modules:** `business`, `app-desktop`, `core/data`, `hermes`.
-- **Acceptance:** each KPI matches a hand count on fixture data; figures with missing data are shown as missing, not zero.
-- **Tests:** KPI calculation tests; missing-data tests.
-
-### Sprint 26: Calendar, campaigns and offers
-- **Goal:** Hermes plans campaigns and offers that the owner approves.
-- **Scope:** marketing calendar per language market (owner dates plus a starter set of festivals, holidays and game events he can edit); Campaign table (goal, products, languages, groups, dates, budget, target KPI, status); campaign planner fits posts into Rules tabs and ceilings and reports what didn't fit; Offer table (bundle, discount, coupon, start and end); honest-pricing validator: "was" price must equal the lowest real price in the previous 30 days from Product history, no countdown or stock claim that the data doesn't support; margin check against cost price; every offer and price change is a change request for the owner.
-- **Modules:** `business`, `hermes`, `pipeline`, `scheduler`, `core/domain`, `app-desktop`.
-- **Acceptance:** a campaign never produces a post beyond a Rules tab or ceiling; an offer with a "was" price above the 30-day low is refused; nothing goes live without the owner's yes.
-- **Tests:** planner property tests with campaigns; pricing validator tests; change-request tests.
-
-### Sprint 27: Experiments
-- **Goal:** learn what works without extra posting.
-- **Scope:** Experiment table (one change: template, post type, time slot or wording; matched groups by language, size band and account; metric: clicks per post or inquiries per post; planned length; stop rule); short "test and roll" tests sized for low volumes, then keep the winner; Bayesian comparison with a minimum count before calling a winner; variants tagged in `utm_content`; tests use existing slots only; results feed the decision record and Hermes's skills.
-- **Modules:** `business`, `hermes`, `scheduler`, `core/domain`.
-- **Acceptance:** a test never adds posts; a test with too little data ends as "no clear winner", not a winner.
-- **Tests:** matching tests; stop-rule tests; simulation tests with known effects.
-
-### Sprint 28: Inquiry routing
-- **Goal:** every buyer inquiry reaches the right person fast.
-- **Scope:** Inbox assignment rules (language, product, working hours, load, owner fallback); reply-time timers and reminders on the approval bot; outcome tags (sold, no sale, spam); counts, reply times and outcomes for Hermes (no message text); Hermes may suggest rule changes, which the owner confirms; replies are always typed by a person.
-- **Modules:** `business`, `app-desktop`, `approvalbot`, `core/domain`, `hermes`.
-- **Acceptance:** an inquiry is never left unassigned; Hermes's tools return no message text.
-- **Tests:** assignment rule tests; a test that fails if inquiry text reaches the Hermes tool server.
-
-### Sprint 29: Competitor and trend scans
-- **Goal:** Hermes sees market prices and trends from allowed sources.
-- **Scope:** competitor source list (owner adds each public page; robots.txt and site terms checked and recorded; once a day at most; never Quora or pages behind a sign-in); helper extracts price, product name and offer text as data; price comparison per product; trend inputs: Google Trends API only if the owner has alpha access and a key, otherwise owner-entered dates and Find groups searches the team runs; Hermes's own web tools stay off.
-- **Modules:** `business`, `helper-python`, `pipeline`, `hermes`, `app-desktop`.
-- **Acceptance:** a page whose robots.txt disallows the path is never fetched; scans run only on listed pages; scraped text reaches Hermes marked as untrusted data.
-- **Tests:** robots.txt tests; rate tests; parser tests with saved pages.
-
-### Sprint 30: Business reports and review loop
-- **Goal:** daily, weekly and monthly reports with ranked suggestions, and Hermes improving from outcomes.
-- **Scope:** daily report (five lines, top 3 suggestions), weekly (KPIs against last week and target, what worked and didn't, top 5 suggestions), monthly business review with next month's plan; suggestion ranking by expected effect, confidence and effort, each with Do it and Not now; suggestion outcomes tracked (taken, refused, result after 7 and 30 days); kinds the owner keeps refusing are dropped; Learner updates skills from outcomes nightly; final audit of Phases 7 and 8 against CLAUDE.md, the honesty rules and the plan doc.
-- **Modules:** `business`, `hermes`, `approvalbot`, `app-desktop`.
-- **Acceptance:** every suggestion links to the figures behind it; Do it runs only what the suggestion said, through the same checks; the audit finds no open critical or high issue.
-- **Tests:** ranking tests; outcome tracking tests; report snapshot tests.
+### Sprint 23: Campaigns, offers and business reports
+- **Goal:** Hermes plans campaigns and offers that the owner approves, and reports with ranked suggestions that improve from outcomes.
+- **Scope:** marketing calendar per language market (owner dates plus a starter set of festivals, holidays and game events he can edit); Campaign table (goal, products, languages, groups, dates, budget, target KPI, status); campaign planner fits posts into Rules tabs and ceilings and reports what didn't fit; Offer table (bundle, discount, coupon, start and end); honest-pricing check through `PriceRules`: a "was" price must equal the lowest real price in the previous 30 days from Product history, no countdown or stock claim that the data doesn't support; margin check against cost price; every offer and price change is a change request for the owner. Simple A/B: two templates or two times tagged in `utm_content` within existing slots, compared in the weekly report with a minimum count before calling a winner (no matched-group design or automatic stop rule). Competitor prices entered by the owner per product, compared in reports. Reports: daily (five lines, top 3 suggestions), weekly (KPIs against last week and target, what worked and didn't, top 5 suggestions), monthly business review with next month's plan; suggestion ranking by expected effect, confidence and effort, each with Do it and Not now; suggestion outcomes tracked (taken, refused, result after 7 and 30 days); kinds the owner keeps refusing are dropped; Learner updates skills from outcomes nightly; final audit of Phases 7 and 8 against CLAUDE.md, the honesty rules and the plan doc.
+- **Modules:** `business`, `hermes`, `pipeline`, `scheduler`, `core/domain`, `approvalbot`, `app-desktop`.
+- **Acceptance:** a campaign never produces a post beyond a Rules tab or ceiling; an offer with a "was" price above the 30-day low is refused; nothing goes live without the owner's yes; an A/B test never adds posts and ends as "no clear winner" when counts are too low; every suggestion links to the figures behind it; Do it runs only what the suggestion said, through the same checks; the audit finds no open critical or high issue.
+- **Tests:** planner property tests with campaigns; pricing validator tests; change-request tests; A/B minimum-count tests; ranking and outcome tracking tests; report snapshot tests.
 
 ---
 
+## Deferred to v1.1
+
+These keep their full design in the plan doc and come after v1.0. None of them weakens a guardrail by waiting.
+
+- **Built-in browser and assisted posting (was Sprint 13):** JCEF with one process and profile per account, sign-in by the person, Post unlocked only after caps and gaps pass, side panel with rules and Copy buttons, Log this post, honest user agent, and the static check that fails the build if `browser` calls JCEF input or JavaScript-execution APIs on third-party pages. Reddit, Quora, Facebook groups and X stay assisted only (guardrail 6).
+- **Advanced price edge cases (from old Sprint 5):** "Restocked" only after 2 in-stock checks, mass-loss guard (many products vanish at once means the site changed, so hold instead of delisting), suspicious-page detection (login wall, captcha page or empty template treated as a failed load), per-site tuning.
+- **Experiment matching (from old Sprint 27):** matched groups by language, size band and account, planned length, automatic stop rule, Bayesian comparison and simulation tests.
+- **Full inquiry routing (from old Sprint 28):** assignment rules by language, product, working hours and load, reply-time timers and bot reminders, Hermes suggestions for rule changes.
+- **Heavy competitor and trend scans (from old Sprint 29):** owner-listed public pages read by the helper with robots.txt and terms checked, at most daily, never Quora or sign-in pages; Google Trends API only with alpha access.
+
 ## v1.1 (after release)
 
+- Everything in "Deferred to v1.1".
 - Facebook Page posting through the Pages API (owner's Page only, token set up as in the plan's Meta app setup, Facebook-side scheduling, pause and fall back to assisted on token loss).
-- Per-group score and best time to post (tracked links, sales and experiments moved to Phase 8).
+- Per-group score and best time to post.
 - Later: Android companion, Bot mode for groups the owner runs, AI images. X and subreddits stay assisted unless the owner changes that decision.

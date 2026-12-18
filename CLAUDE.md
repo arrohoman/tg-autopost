@@ -7,7 +7,7 @@ Guidance for AI coding agents (Claude Code and others) building this app. Read t
 A Windows desktop CRM for social posting, written in Kotlin. It keeps a catalog of digital products (game coins, gift cards, subscriptions), writes one post text per product and language, gets it approved by a person, and posts it on schedule:
 
 - **Automatically** to Telegram groups and channels through the owner's own accounts (TDLib), and later to the owner's own Facebook Page (Pages API, v1.1).
-- **Assisted** on Reddit, Quora, Facebook groups and X: the app prepares the post and opens the page in a built-in browser; a person pastes and presses Post.
+- **Assisted** on Reddit, Quora, Facebook groups and X (v1.1, after the v1.0 release): the app prepares the post and opens the page in a built-in browser; a person pastes and presses Post.
 
 It only posts where an admin agreed and a permission record is on file. It is a tool for permitted posting, not a spam tool.
 
@@ -38,6 +38,7 @@ autopost/
   settings.gradle.kts, build.gradle.kts, gradle/libs.versions.toml
   app-desktop/          Compose UI, navigation, tray, single-instance lock, first-run checklist
   core/domain/          Pure Kotlin: models, state machines, rules engine, caps, send keys, permissions
+  core/domain/kit/      Shared kit: StateMachine (transition tables), Ceiling (strictest wins), AppendOnly records, PriceRules
   core/data/            SQLDelight schema (.sq), migrations, repositories, SQLCipher setup
   core/secrets/         DPAPI wrapper, secret registry, log redaction
   core/logging/         Rotating logs, support bundle with redaction
@@ -47,7 +48,7 @@ autopost/
   ai/                   DraftWriter + Ollama, Gemini, Claude implementations, prompt rules, glossary
   scheduler/            Planner, queue, pre-flight, senders (DryRunSender, TelegramSender, PageSender)
   groupsearch/          Find and join groups: TDLib search + search-bot adapters, join limits
-  browser/              JCEF assisted posting, profiles, Log this post
+  browser/              JCEF assisted posting, profiles, Log this post (v1.1)
   platforms/facebook/   Pages API client (v1.1)
   helper-python/        autopost_helper package, JSON-lines protocol, tests
   hermes/               Hermes client, config lockdown and checks, chat, orders, jobs, areas, audit, kill switch, business skills data
@@ -58,7 +59,7 @@ autopost/
   testing/              Fakes (FakeTdClient, FakeBotApi, FakeClock, FakeHelper), fixtures, load-test data
 ```
 
-Keep `core/domain` free of UI, I/O and TDLib types so it can be unit tested fast. Everything that talks to the outside world sits behind an interface with a fake in `testing/`.
+Every state machine, ceiling and price check uses `core/domain/kit`; don't write a second copy. Keep `core/domain` free of UI, I/O and TDLib types so it can be unit tested fast. Everything that talks to the outside world sits behind an interface with a fake in `testing/`.
 
 ## Build and test
 
@@ -134,6 +135,6 @@ These add to the guardrails above and change none of them.
 - PLAN.md updated.
 - For Hermes or business work: nothing in the Hermes rules was changed or bypassed, and the toolset and bridge tests pass.
 
-## Model per sprint
+## Model
 
-PLAN.md names the lead model for each sprint (Sonnet 5.5 or Opus 5.5). Run each sprint on that model to save tokens. A Sonnet-led sprint is reviewed by Opus 5.5 against the guardrails before it is ticked, and goes to Opus 5.5 if it fails acceptance twice.
+Every sprint is built and reviewed on Opus 5.5 (`claude-opus-5-5`). Do not use any other model for this repo.
