@@ -12,4 +12,9 @@ inline fun <T, E, R> Outcome<T, E>.map(transform: (T) -> R): Outcome<R, E> = whe
     is Outcome.Err -> this
 }
 
+inline fun <T, E, R> Outcome<T, E>.flatMap(transform: (T) -> Outcome<R, E>): Outcome<R, E> = when (this) {
+    is Outcome.Ok -> transform(value)
+    is Outcome.Err -> this
+}
+
 fun <T, E> Outcome<T, E>.getOrNull(): T? = (this as? Outcome.Ok)?.value

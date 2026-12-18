@@ -1,5 +1,6 @@
 package autopost.desktop
 
+import autopost.core.data.AccountRepository
 import autopost.core.data.AuditLog
 import autopost.core.data.DatabaseError
 import autopost.core.data.DatabaseFiles
@@ -20,7 +21,13 @@ import autopost.core.secrets.SecretStore
 import autopost.core.secrets.getOrCreate
 import autopost.core.secrets.randomKeySecret
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.file.Path
 import java.time.Clock
 import kotlin.io.path.exists
@@ -37,10 +44,20 @@ class AppServices(
 ) : AutoCloseable {
     val audit: AuditLog = AuditLog(db.database, clock)
     val pinLock: PinLock = PinLock(db.database, clock, audit)
+    val accounts: AccountRepository = AccountRepository(db.database, clock, audit)
+
+    /** For work that outlives a screen, such as TDLib sessions. Cancelled on close. */
+    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + io)
 
     override fun close() {
         log.info("Shutting down")
+        // Let background work finish or stop before the database closes, so nothing reopens it.
+        runBlocking { withTimeoutOrNull(SHUTDOWN_WAIT_MS) { scope.coroutineContext.job.cancelAndJoin() } }
         db.close()
+    }
+
+    private companion object {
+        const val SHUTDOWN_WAIT_MS = 5_000L
     }
 }
 
@@ -55,6 +72,7 @@ sealed interface StartupResult {
 class AppPaths(base: Path) {
     val logs: Path = base.resolve("logs")
     val secrets: Path = base.resolve("secrets")
+    val telegram: Path = base.resolve("telegram")
     val database: DatabaseFiles = DatabaseFiles(base.resolve("data").resolve("autopost.db"), base.resolve("backups"))
 }
 

@@ -1,4 +1,11 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.security.MessageDigest
+import java.util.Properties
+import java.util.zip.ZipInputStream
 
 // Compose UI, navigation, tray, single-instance lock, first-run checklist.
 plugins {
@@ -36,14 +43,51 @@ val jdk21Home = javaToolchains
     .launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) }
     .map { it.metadata.installationPath.asFile.absolutePath }
 
+// TDLib: the pinned Windows x64 build published by the TDLib workflow (native/tdlib/tdlib.properties).
+// Downloaded once, checked against the pinned SHA-256 and bundled as an app resource.
+val tdlibPin = Properties().apply { rootProject.file("native/tdlib/tdlib.properties").reader().use { load(it) } }
+val tdlibResources = layout.buildDirectory.dir("tdlib-resources")
+val fetchTdlib = tasks.register("fetchTdlib") {
+    description = "Downloads the pinned tdjson.dll release and checks its SHA-256."
+    val sha256 = tdlibPin.getProperty("sha256").orEmpty().trim().lowercase()
+    val url = "https://github.com/${tdlibPin.getProperty("repository")}/releases/download/" +
+        "${tdlibPin.getProperty("releaseTag")}/${tdlibPin.getProperty("asset")}"
+    inputs.property("sha256", sha256)
+    inputs.property("url", url)
+    outputs.dir(tdlibResources)
+    onlyIf("a TDLib release is pinned") { sha256.isNotEmpty() }
+    doLast {
+        val bytes = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL).build()
+            .send(HttpRequest.newBuilder(URI(url)).build(), HttpResponse.BodyHandlers.ofByteArray())
+            .also { check(it.statusCode() == 200) { "Download of $url failed with HTTP ${it.statusCode()}" } }
+            .body()
+        val actual = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        check(actual == sha256) { "TDLib download $url has SHA-256 $actual, expected $sha256. Refusing to bundle it." }
+        val target = tdlibResources.get().dir("windows").asFile.apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        ZipInputStream(bytes.inputStream()).use { zip ->
+            generateSequence { zip.nextEntry }.filter { !it.isDirectory }.forEach { entry ->
+                val name = File(entry.name).name
+                if (name in setOf("tdjson.dll", "LICENSE_1_0.txt", "BUILD-INFO.txt")) File(target, name).writeBytes(zip.readBytes())
+            }
+        }
+        check(File(target, "tdjson.dll").isFile) { "The TDLib zip has no tdjson.dll" }
+    }
+}
+tasks.matching { it.name == "prepareAppResources" }.configureEach { dependsOn(fetchTdlib) }
+
 compose.desktop {
     application {
         mainClass = "autopost.desktop.MainKt"
         javaHome = jdk21Home.get()
         jvmArgs += profileArg
+        jvmArgs += "-Dautopost.version=${project.version}"
 
         nativeDistributions {
             targetFormats(TargetFormat.Msi)
+            appResourcesRootDir.set(tdlibResources)
             // From `suggestRuntimeModules`. java.sql is needed by the database driver.
             modules("java.instrument", "java.sql", "jdk.unsupported")
             // Code name until the product name is decided. It must not contain "Telegram"

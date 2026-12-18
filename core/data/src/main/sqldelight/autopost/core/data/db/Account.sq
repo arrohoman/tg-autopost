@@ -16,3 +16,18 @@ INSERT INTO account (label, session_folder, created_at_ms, updated_at_ms) VALUES
 
 selectAll:
 SELECT * FROM account ORDER BY id;
+
+selectById:
+SELECT * FROM account WHERE id = ?;
+
+lastInsertedId:
+SELECT last_insert_rowid();
+
+setStatus:
+UPDATE account SET status = ?, updated_at_ms = ? WHERE id = ?;
+
+setTelegramUserId:
+UPDATE account SET telegram_user_id = ?, updated_at_ms = ? WHERE id = ?;
+
+setFolder:
+UPDATE account SET session_folder = ?, updated_at_ms = ? WHERE id = ?;

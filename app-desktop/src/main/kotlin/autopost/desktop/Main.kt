@@ -53,9 +53,14 @@ fun main(args: Array<String>) {
             val startup = startUp(paths, Clock.systemUTC(), platformProtector())
             val services = (startup as? StartupResult.Ready)?.services
             services?.let { installCrashLogging(it) }
+            val telegram = services?.let {
+                TelegramService(profile, paths.telegram, it, appVersion())
+                    .also { t -> t.resumeSignedInAccounts() }
+            }
             try {
-                runApp(AppLaunch(profile, dryRunForced, startup, paths), activations.asSharedFlow()) { activations.tryEmit(Unit) }
+                runApp(AppLaunch(profile, dryRunForced, startup, paths, telegram), activations.asSharedFlow()) { activations.tryEmit(Unit) }
             } finally {
+                telegram?.close()
                 services?.close()
             }
         }
@@ -74,13 +79,23 @@ private fun selfCheck(): Int {
         when (val result = startUp(AppPaths(dir), Clock.systemUTC(), platformProtector())) {
             is StartupResult.Ready -> {
                 result.services.close()
-                0
+                if (tdlibSelfCheck()) 0 else 2
             }
             is StartupResult.Failed -> 1
         }
     } finally {
         dir.toFile().deleteRecursively()
     }
+}
+
+/** When the build bundles tdjson.dll, it must load and be the pinned version. */
+private fun tdlibSelfCheck(): Boolean {
+    val dir = System.getProperty("compose.application.resources.dir")?.let { java.nio.file.Path.of(it) }
+    if (dir == null || !Files.isRegularFile(dir.resolve("tdjson.dll"))) return true
+    val engine = (loadBundledTdjson() as? autopost.core.domain.Outcome.Ok)?.value ?: return false
+    engine.execute("""{"@type":"setLogVerbosityLevel","new_verbosity_level":0}""")
+    val reply = engine.execute("""{"@type":"getOption","name":"version"}""").orEmpty()
+    return reply.contains("\"${autopost.telegram.TdlibPin.VERSION}\"")
 }
 
 private fun installCrashLogging(services: AppServices) {
@@ -93,7 +108,15 @@ private fun installCrashLogging(services: AppServices) {
 }
 
 /** What main() worked out before the UI starts. */
-private class AppLaunch(val profile: BuildProfile, val dryRunForced: Boolean, val startup: StartupResult, val paths: AppPaths)
+private class AppLaunch(
+    val profile: BuildProfile,
+    val dryRunForced: Boolean,
+    val startup: StartupResult,
+    val paths: AppPaths,
+    val telegram: TelegramService?,
+)
+
+private fun appVersion(): String = System.getProperty("autopost.version") ?: "dev"
 
 private fun runApp(launch: AppLaunch, activations: SharedFlow<Unit>, requestFocus: () -> Unit) {
     val profile = launch.profile
@@ -137,6 +160,7 @@ private fun runApp(launch: AppLaunch, activations: SharedFlow<Unit>, requestFocu
                         profile = profile,
                         dryRunForced = launch.dryRunForced,
                         services = services,
+                        telegram = launch.telegram,
                         pinSet = pinSet,
                         onPinSaved = { pinSet = true },
                     )
@@ -147,7 +171,14 @@ private fun runApp(launch: AppLaunch, activations: SharedFlow<Unit>, requestFocu
 }
 
 @Composable
-private fun HomeScreen(profile: BuildProfile, dryRunForced: Boolean, services: AppServices, pinSet: Boolean, onPinSaved: () -> Unit) {
+private fun HomeScreen(
+    profile: BuildProfile,
+    dryRunForced: Boolean,
+    services: AppServices,
+    telegram: TelegramService?,
+    pinSet: Boolean,
+    onPinSaved: () -> Unit,
+) {
     var showPinDialog by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     Column(modifier = Modifier.fillMaxSize()) {
@@ -162,6 +193,7 @@ private fun HomeScreen(profile: BuildProfile, dryRunForced: Boolean, services: A
                 Text(if (pinSet) Strings["pin.change"] else Strings["pin.set"])
             }
             notice?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            telegram?.let { AccountsSection(it) }
         }
     }
     if (showPinDialog) {

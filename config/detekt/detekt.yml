@@ -11,6 +11,11 @@ naming:
     constantPattern: '[A-Z][A-Za-z0-9_]*'
 
 potential-bugs:
+  # Detekt 1.23 cannot read classes compiled by Kotlin 2.4 in other modules, so these two report code that is
+  # reachable and suspend calls that are real. The Kotlin compiler already fails the build on unreachable code
+  # (allWarningsAsErrors). Turn them back on when detekt 2 (with Kotlin 2.4 support) replaces 1.23.
+  UnreachableCode:
+    active: false
   # CLAUDE.md: no `!!` outside tests.
   UnsafeCallOnNullableType:
     active: true
@@ -34,12 +39,18 @@ style:
     ignoreAnnotated: ['Preview']
 
 complexity:
+  # Session classes expose one function per Telegram step; 20 keeps them readable without splitting them up.
+  TooManyFunctions:
+    thresholdInClasses: 20
+    thresholdInFiles: 20
   LongMethod:
     ignoreAnnotated: ['Composable']
   LongParameterList:
     ignoreAnnotated: ['Composable']
 
 coroutines:
+  RedundantSuspendModifier:
+    active: false
   # CLAUDE.md: structured concurrency, no GlobalScope.
   GlobalCoroutineUsage:
     active: true

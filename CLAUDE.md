@@ -18,7 +18,7 @@ Product name: not decided. It must not contain "Telegram" unless "Unofficial" co
 | Part | Choice |
 |---|---|
 | Language and UI | Kotlin (JVM 21), Compose Multiplatform for Desktop, system tray icon |
-| Telegram | TDLib built for Windows x64 with the Java (JNI) interface, pinned version, one client per account, each with its own database folder |
+| Telegram | TDLib built for Windows x64, used through its JSON interface (`tdjson.dll`, called with JNA), pinned version built by the `TDLib` GitHub workflow and checked by SHA-256, one client per account, each with its own database folder |
 | Database | SQLite through SQLDelight, encrypted with SQLCipher; key in Windows DPAPI |
 | Secrets | Windows DPAPI (protected storage) for every secret |
 | AI text | One `DraftWriter` interface: Ollama on localhost first, cloud fallback (Gemini Flash-Lite or Claude Haiku) |
@@ -40,7 +40,7 @@ autopost/
   core/data/            SQLDelight schema (.sq), migrations, repositories, SQLCipher setup
   core/secrets/         DPAPI wrapper, secret registry, log redaction
   core/logging/         Rotating logs, support bundle with redaction
-  telegram/             TDLib JNI wrapper, client per account, sign-in states, send, search, join, metrics
+  telegram/             TDLib wrapper (td_json via JNA), client per account, sign-in states, send, search, join, metrics
   approvalbot/          Bot API polling, pairing codes, previews, buttons, alerts, daily summary
   pipeline/             Product catalog, product checks, post texts, images, ready posts
   ai/                   DraftWriter + Ollama, Gemini, Claude implementations, prompt rules, glossary
@@ -49,7 +49,7 @@ autopost/
   browser/              JCEF assisted posting, profiles, Log this post
   platforms/facebook/   Pages API client (v1.1)
   helper-python/        autopost_helper package, JSON-lines protocol, tests
-  native/tdlib/         Pinned TDLib version and Windows build scripts
+  native/tdlib/         Pinned TDLib version, Windows build script and smoke test (built by .github/workflows/tdlib.yml)
   installer/            MSI settings, signing script, third-party notices, EULA, privacy notice
   testing/              Fakes (FakeTdClient, FakeBotApi, FakeClock, FakeHelper), fixtures, load-test data
 ```
