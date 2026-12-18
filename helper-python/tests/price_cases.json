@@ -329,6 +329,222 @@
    null,
    null,
    null
+  ],
+  [
+   "$1,000,00",
+   null,
+   null,
+   null
+  ],
+  [
+   "$1.000.00",
+   null,
+   null,
+   null
+  ],
+  [
+   "$1,234,56",
+   null,
+   null,
+   null
+  ],
+  [
+   "$1,299,99",
+   null,
+   null,
+   null
+  ],
+  [
+   "$0.999",
+   null,
+   null,
+   null
+  ],
+  [
+   "$0,999",
+   null,
+   null,
+   null
+  ],
+  [
+   "0.999 USD",
+   null,
+   null,
+   null
+  ],
+  [
+   "$00,500",
+   null,
+   null,
+   null
+  ],
+  [
+   "$1,234.567",
+   null,
+   null,
+   null
+  ],
+  [
+   "€1.234,567",
+   null,
+   null,
+   null
+  ],
+  [
+   "$1,000.000",
+   null,
+   null,
+   null
+  ],
+  [
+   "1.000,000 €",
+   null,
+   null,
+   null
+  ],
+  [
+   "$4.5",
+   null,
+   null,
+   null
+  ],
+  [
+   "CHF 1'234.50",
+   null,
+   null,
+   null
+  ],
+  [
+   "CHF 1’234.50",
+   null,
+   null,
+   null
+  ],
+  [
+   "€1'234.56",
+   null,
+   null,
+   null
+  ],
+  [
+   "$1_000",
+   null,
+   null,
+   null
+  ],
+  [
+   "$1e3",
+   null,
+   null,
+   null
+  ],
+  [
+   "$0x10",
+   null,
+   null,
+   null
+  ],
+  [
+   "$12٣.99",
+   null,
+   null,
+   null
+  ],
+  [
+   "$12½",
+   null,
+   null,
+   null
+  ],
+  [
+   "$4.99 to 9.99",
+   null,
+   null,
+   null
+  ],
+  [
+   "$4.99~9.99",
+   null,
+   null,
+   null
+  ],
+  [
+   "$4.99—9.99",
+   null,
+   null,
+   null
+  ],
+  [
+   "$4.99/9.99",
+   null,
+   null,
+   null
+  ],
+  [
+   "4.99 to 9.99 USD",
+   null,
+   null,
+   null
+  ],
+  [
+   "12.99 $ CAD",
+   null,
+   null,
+   null
+  ],
+  [
+   "$12.99 (CAD)",
+   null,
+   null,
+   null
+  ],
+  [
+   "éUSD 12.99",
+   null,
+   1299,
+   "USD"
+  ],
+  [
+   "12.99 USDé",
+   null,
+   1299,
+   "USD"
+  ],
+  [
+   "$0.05",
+   null,
+   5,
+   "USD"
+  ],
+  [
+   "$1,000",
+   null,
+   100000,
+   "USD"
+  ],
+  [
+   "$1,000.00",
+   null,
+   100000,
+   "USD"
+  ],
+  [
+   "€1.000,00",
+   null,
+   100000,
+   "EUR"
+  ],
+  [
+   "Top up today to get $4.99 coins",
+   null,
+   499,
+   "USD"
+  ],
+  [
+   "$12.99/mo, 3 months",
+   null,
+   1299,
+   "USD"
   ]
  ],
  "field": [
@@ -364,6 +580,16 @@
   ],
   [
    "Was $15, now $12.99",
+   null,
+   null
+  ],
+  [
+   "$12½",
+   null,
+   null
+  ],
+  [
+   "$1,000,00",
    null,
    null
   ]

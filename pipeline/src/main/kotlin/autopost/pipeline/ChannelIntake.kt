@@ -93,7 +93,7 @@ class ChannelIntake(
             return report
         }
         if (everyPostGone && freshPosts == 0) {
-            val count = sources.suspect(source.id, ProductChecker.signature(vanished.map { it.messageId.toString() }))
+            val count = sources.suspect(source.id, vanished.map { it.messageId.toString() }.toSet()).count
             if (count < VANISH_CONFIRMATIONS) {
                 return report.copy(
                     failed = "every known post vanished at once (check $count of $VANISH_CONFIRMATIONS); nothing archived yet",

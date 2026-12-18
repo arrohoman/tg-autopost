@@ -75,6 +75,9 @@ enum class HistoryKind {
     ARCHIVED,
     UNARCHIVED,
     CHANNEL_POST_DELETED,
+
+    /** The source lists the same product under a new id (a changed web address); history and approvals stay with it. */
+    ID_CHANGED,
 }
 
 data class HistoryRow(

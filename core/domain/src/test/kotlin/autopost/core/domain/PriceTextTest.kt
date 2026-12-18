@@ -53,6 +53,16 @@ class PriceTextTest {
         assertEquals("£0.05", PriceText.show(Money(5, "GBP")))
         assertEquals("৳450.00", PriceText.show(Money(45000, "BDT")))
         assertEquals("12.99 AUD", PriceText.show(Money(1299, "AUD")))
+        // The same on every PC: a Bangla or Arabic Windows locale must not change the digits.
+        val saved = java.util.Locale.getDefault()
+        try {
+            listOf("bn-BD", "ar-EG", "fa-IR").forEach {
+                java.util.Locale.setDefault(java.util.Locale.forLanguageTag(it))
+                assertEquals("$12.09", PriceText.show(Money(1209, "USD")), it)
+            }
+        } finally {
+            java.util.Locale.setDefault(saved)
+        }
         // What is shown reads back as the same price.
         listOf(Money(1299, "USD"), Money(129950, "EUR"), Money(1299, "AUD")).forEach {
             assertEquals(it, PriceText.parse(PriceText.show(it)))

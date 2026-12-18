@@ -244,12 +244,13 @@ class ProductRepositoryTest {
     }
 
     @Test
-    fun `good loads are counted and a suspicion counts only the same loss in a row`(): Unit = withKit {
+    fun `good loads are counted and suspicious checks are counted in a row with what was missing every time`(): Unit = withKit {
         assertEquals(1L, sources.acceptGoodLoad(source.id, "\"v1\"", null))
         assertEquals(2L, sources.acceptGoodLoad(source.id, "\"v2\"", null))
-        assertEquals(1, sources.suspect(source.id, "x"))
-        assertEquals(2, sources.suspect(source.id, "x"))
-        assertEquals(1, sources.suspect(source.id, "y"))
+        assertEquals(ProductSources.Suspicion(1, setOf("x", "y")), sources.suspect(source.id, setOf("x", "y")))
+        // Counted in a row whatever is missing; what was missing every time is kept.
+        assertEquals(ProductSources.Suspicion(2, setOf("y")), sources.suspect(source.id, setOf("y", "z")))
+        assertEquals(ProductSources.Suspicion(3, emptySet()), sources.suspect(source.id, setOf("q")))
         sources.acceptGoodLoad(source.id, null, null)
         assertEquals(0, sources.sourceById(source.id)?.suspectCount)
     }

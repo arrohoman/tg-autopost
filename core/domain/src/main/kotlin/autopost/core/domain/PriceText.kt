@@ -1,18 +1,20 @@
 package autopost.core.domain
 
-import java.math.BigDecimal
-import java.math.RoundingMode
+import java.math.BigInteger
+import java.util.Locale
 
 /**
  * Reads a price written the usual way into whole minor units, and writes one back. Never uses floats.
  *
- * A price is a currency sign or code right next to one number: "$12.99", "12.99 USD", "€4,99". Anything else gives no
- * price, because a wrong price is worse than none (guardrail 14):
- * - other numbers in the text ("500 Diamonds - $4.99") are never the price;
- * - a number with spaces inside it, or next to another number across a space ("1 299,00 €", "$ 12 99", "$12.99 2 left"),
- *   is not a price: thousands are written with "," or ".";
- * - a range ("$4.99-9.99"), or several different prices in one text, is not a price;
- * - only currencies with two decimals are known, so "1.299 KWD" can never be read as 1299.
+ * A price is a currency sign or code right next to one well-formed number: "$12.99", "12.99 USD", "€4,99",
+ * "$1,299.50", "1.299,50 EUR". Anything else gives no price, because a wrong price is worse than none (guardrail 14):
+ * - the number is well formed: no leading zeros, thousands in groups of three with one separator throughout, and a
+ *   decimal part of exactly two digits after the other separator ("$1,000,00", "$0.999", "$4.5" are not prices);
+ * - it touches no other number: nothing inside it ("1 299,00", "CHF 1'234.50", "$12½") and no number joined to it
+ *   ("$4.99/9.99", "$12.99 2 left");
+ * - it is not one end of a range ("$4.99-9.99", "$4.99 to 9.99", "$4.99~9.99");
+ * - the text names one currency only ("$12.99 (CAD)", "C$ 12.99"), and only currencies with two decimals are known;
+ * - several different prices in one text are not a price.
  *
  * The Python helper (autopost_helper/prices.py) follows the same rules, and both test suites read the same table
  * (helper-python/tests/price_cases.json).
@@ -27,25 +29,37 @@ object PriceText {
         ).split(" ").toSet()
 
     private const val GAP = "[ \\u00a0\\u202f]"
+
+    // Spelled out, so Kotlin and Python (whose \s and \S differ on no-break spaces) mean the same thing.
+    private const val WS = "[ \\t\\r\\n\\u00a0\\u202f\\u2009]"
+    private const val NWS = "[^ \\t\\r\\n\\u00a0\\u202f\\u2009]"
     private val symbolPart = symbols.keys.joinToString("|") { Regex.escape(it) }
     private val codePart = CODES.sorted().joinToString("|")
+    private val codeWord = "(?<![A-Za-z0-9_])(?:$codePart)(?![A-Za-z0-9_])"
 
-    // Not the second end of a range: no number and dash right before ("4.99-", "4.99 - ").
-    private const val NOT_AFTER_RANGE = "(?<![0-9][-–])(?<![0-9] [-–])(?<![0-9][-–] )(?<![0-9] [-–] )"
+    // A well-formed number: "1,299.50" or "1.299,50" (thousands), or "1299", "12.99", "12,99".
+    private const val NUMBER = "(?:[1-9][0-9]{0,2}(?:,[0-9]{3})+(?:\\.[0-9]{2})?" +
+        "|[1-9][0-9]{0,2}(?:\\.[0-9]{3})+(?:,[0-9]{2})?" +
+        "|(?:0|[1-9][0-9]*)(?:[.,][0-9]{2})?)" +
+        "(?![0-9]|[.,][0-9])"
 
-    // One number: digits with up to two decimals, or thousands in groups of three after "," or ".". It may not touch other
-    // digits or sit next to another number across a space, and may not be one end of a range.
-    private val number = "(?<![0-9.,])(?<![0-9]$GAP)$NOT_AFTER_RANGE" +
-        "(?:[0-9]{1,3}(?:[.,][0-9]{3})+(?:[.,][0-9]{1,2})?|[0-9]+(?:[.,][0-9]{1,2})?)" +
-        "(?![0-9]|[.,][0-9])(?!$GAP[0-9])(?! ?[-–] ?(?:$symbolPart)? ?[0-9])"
-
-    // A sign is not a symbol when a letter sits in front of it ("C$" is Canadian dollars, not US).
-    private val before = Regex("(?<![A-Za-z])$NOT_AFTER_RANGE(?:(?<sym>$symbolPart)|\\b(?<code>$codePart)\\b)$GAP?(?<num>$number)")
-    private val after = Regex("(?<num>$number)$GAP?(?:(?<sym>$symbolPart)|\\b(?<code>$codePart)\\b)")
-    private val bare = Regex(number)
-    private val digit = Regex("[0-9]")
+    // A sign is not a symbol when a letter sits right in front of it ("C$" is Canadian dollars, not US).
+    private val before = Regex("(?:(?<![A-Za-z])(?<sym>$symbolPart)|(?<code>$codeWord))$GAP?(?<num>$NUMBER)")
+    private val after = Regex("(?<![0-9.,])(?<num>$NUMBER)$GAP?(?:(?<sym>$symbolPart)|(?<code>$codeWord))")
+    private val bare = Regex(NUMBER)
+    private val anyCode = Regex(codeWord)
+    private val anySign = Regex("(?<letter>[A-Za-z])?(?<sym>$symbolPart)")
+    private val rangeAfter = Regex("$WS*(?:-|–|—|~|(?i:to)(?![A-Za-z]))$WS*(?:$symbolPart|$codePart)?$WS*[0-9]")
+    private val rangeBefore = Regex("[0-9]$WS*(?:-|–|—|~|(?<![A-Za-z])(?i:to))$WS*\$")
+    private val runAfter = Regex("$NWS*")
+    private val runBefore = Regex("$NWS*\$")
+    private val gapDigitAfter = Regex("$GAP$NWS*[0-9]")
+    private val digitGapBefore = Regex("[0-9]$NWS*$GAP\$")
+    private const val UNKNOWN = "?"
     private const val MINOR_PER_UNIT = 100
-    private const val THOUSANDS_DIGITS = 3
+    private const val DECIMALS = 2
+    private val maxMinor = BigInteger.valueOf(Money.MAX_MINOR)
+    private val numberTypes = setOf(Character.DECIMAL_DIGIT_NUMBER, Character.OTHER_NUMBER, Character.LETTER_NUMBER)
 
     private class Found(val money: Money, val number: String)
 
@@ -58,58 +72,58 @@ object PriceText {
      */
     fun parseField(text: String, defaultCurrency: String? = null): Money? {
         val found = find(text, defaultCurrency) ?: return null
-        return found.money.takeIf { digit.findAll(text).count() == digit.findAll(found.number).count() }
+        return found.money.takeIf { text.count(::isNumberChar) == found.number.count { it.isDigit() } }
     }
 
-    /** The usual written form: "$12.99", "€4.99", or "12.99 AUD" for a currency with no sign here. */
+    /** The usual written form: "$12.99", "€4.99", or "12.99 AUD" for a currency with no sign here. Same on every PC. */
     fun show(money: Money): String {
-        val amount = "%d.%02d".format(money.minor / MINOR_PER_UNIT, money.minor % MINOR_PER_UNIT)
+        val amount = String.format(Locale.ROOT, "%d.%02d", money.minor / MINOR_PER_UNIT, money.minor % MINOR_PER_UNIT)
         return signOf[money.currency]?.let { "$it$amount" } ?: "$amount ${money.currency}"
     }
 
+    private fun isNumberChar(ch: Char): Boolean = Character.getType(ch).toByte() in numberTypes
+
+    private fun currenciesNamed(text: String): Set<String> = anyCode.findAll(text).map { it.value }.toSet() +
+        anySign.findAll(text).map { m -> if (m.groups["letter"] != null) UNKNOWN else symbols.getValue(m.groups["sym"]!!.value) }
+
+    /** The number touches no other number (across marks, or across one space) and is not one end of a range. */
+    private fun standsAlone(text: String, match: MatchResult): Boolean {
+        val num = match.groups["num"] ?: return false
+        val start = num.range.first
+        val end = num.range.last + 1
+        val head = text.substring(0, start)
+        val near = runAfter.matchAt(text, end)?.value.orEmpty() + runBefore.find(head)?.value.orEmpty()
+        val ranged = listOf(end, match.range.last + 1).any { rangeAfter.matchAt(text, it) != null } ||
+            rangeBefore.containsMatchIn(text.substring(0, match.range.first)) ||
+            rangeBefore.containsMatchIn(head)
+        return near.none(::isNumberChar) && gapDigitAfter.matchAt(text, end) == null && !digitGapBefore.containsMatchIn(head) && !ranged
+    }
+
     private fun find(text: String, defaultCurrency: String?): Found? {
-        val candidates = (before.findAll(text) + after.findAll(text)).mapNotNull { m ->
-            val currency = m.groups["sym"]?.value?.let { symbols[it] } ?: m.groups["code"]?.value
-            val raw = m.groups["num"]?.value ?: return@mapNotNull null
-            // Compared without trailing zeros, so "$5.00" and "$5" are the same price (as in Python).
-            amount(raw)?.stripTrailingZeros()?.let { Triple(it, currency, raw) }
-        }.toList()
-        val distinct = candidates.distinctBy { it.first to it.second }
-        if (distinct.size == 1) {
-            val (amount, currency, raw) = distinct.single()
-            return money(amount, currency)?.let { Found(it, raw) }
+        val found = linkedMapOf<Pair<Long, String>, String>()
+        (before.findAll(text) + after.findAll(text)).filter { standsAlone(text, it) }.forEach { m ->
+            val currency = m.groups["sym"]?.value?.let { symbols[it] } ?: m.groups["code"]!!.value
+            val number = m.groups["num"]!!.value
+            minor(number)?.let { found.putIfAbsent(it to currency, number) }
         }
-        if (distinct.isNotEmpty()) return null
+        if (found.isNotEmpty()) {
+            if (found.size != 1 || currenciesNamed(text).size != 1) return null
+            val (key, number) = found.entries.single()
+            return Money.orNull(key.first, key.second)?.let { Found(it, number) }
+        }
         // A number with no currency is a price only when it is all the text says, and only with a known currency.
         val stripped = text.trim()
         if (bare.matchEntire(stripped) == null || (defaultCurrency != null && defaultCurrency !in CODES)) return null
-        return amount(stripped)?.let { money(it, defaultCurrency) }?.let { Found(it, stripped) }
+        return minor(stripped)?.let { Money.orNull(it, defaultCurrency) }?.let { Found(it, stripped) }
     }
 
-    private fun money(amount: BigDecimal, currency: String?): Money? {
-        val minor = amount.multiply(BigDecimal(MINOR_PER_UNIT)).setScale(0, RoundingMode.HALF_UP)
-        return Money.orNull(minor.toBigIntegerExact().takeIf { it.bitLength() < Long.SIZE_BITS - 1 }?.toLong(), currency)
-    }
-
-    private fun amount(raw: String): BigDecimal? {
-        val dots = raw.count { it == '.' }
-        val commas = raw.count { it == ',' }
-        val decimalSeparator = when {
-            dots > 0 && commas > 0 -> if (raw.lastIndexOf('.') > raw.lastIndexOf(',')) '.' else ','
-            dots + commas == 0 -> null
-            else -> {
-                val separator = if (dots > 0) '.' else ','
-                val parts = raw.split(separator)
-                // Repeated separators, or exactly three digits after a single one, are thousands.
-                if (parts.size > 2 || parts.last().length == THOUSANDS_DIGITS) null else separator
-            }
-        }
-        val digits = if (decimalSeparator == null) {
-            raw.filter { it.isDigit() }
-        } else {
-            val cut = raw.lastIndexOf(decimalSeparator)
-            raw.substring(0, cut).filter { it.isDigit() } + "." + raw.substring(cut + 1)
-        }
-        return digits.toBigDecimalOrNull()
+    /** Whole minor units of a well-formed number: the last separator followed by exactly two digits is the decimal point. */
+    private fun minor(number: String): Long? {
+        val cut = number.length - DECIMALS - 1
+        val hasCents = number.length > DECIMALS + 1 && number[cut] in ".,"
+        val whole = if (hasCents) number.substring(0, cut) else number
+        val cents = if (hasCents) number.substring(cut + 1) else "00"
+        val value = BigInteger(whole.filter { it.isDigit() } + cents)
+        return value.takeIf { it <= maxMinor }?.toLong()
     }
 }

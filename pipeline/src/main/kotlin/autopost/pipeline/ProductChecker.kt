@@ -8,7 +8,6 @@ import autopost.core.data.ProductSources
 import autopost.core.domain.CheckResult
 import autopost.core.domain.ProductState
 import autopost.core.domain.SourceKind
-import java.security.MessageDigest
 
 /** What one pass over one source did. [failed] is set when the source could not be read; no product was judged then. */
 data class CheckReport(
@@ -65,22 +64,30 @@ class ProductChecker(private val repo: ProductRepository, private val sources: P
     private fun applyItems(source: CatalogSource, load: SourceLoad.Items): CheckReport {
         if (load.items.isEmpty()) return failAll(source, "no products were found on the page")
         val seen = load.items.map { it.externalId }.toSet()
+        // Live products missing now that were not missing in every one of the suspicious checks before: not judged yet.
+        var spared = emptySet<String>()
         if (source.kind != SourceKind.FEED) {
             val live = live(source)
             val missing = live.filter { it.externalId !in seen }
             if (live.size >= MASS_LOSS_MIN && missing.size * 2 > live.size) {
-                val count = sources.suspect(source.id, signature(missing.map { it.externalId }))
-                if (count < MASS_LOSS_CONFIRMATIONS) return suspiciousLoss(source, load, missing, count)
+                val suspicion = sources.suspect(source.id, missing.map { it.externalId }.toSet())
+                if (suspicion.count < MASS_LOSS_CONFIRMATIONS) return suspiciousLoss(source, load, missing, suspicion.count)
+                spared = missing.map { it.externalId }.toSet() - suspicion.missingEveryTime
             }
         }
         // The load is numbered first and saved last, with its validators: if the run dies half way, the next check loads the
         // page again in full, and the products already marked still count as seen.
         val loadNumber = source.goodLoads + 1
+        load.items.forEach { repo.rekeyTwin(source.id, it, seen) }
         var report = ingestAll(source, load, loadNumber)
         if (source.kind != SourceKind.FEED) {
             repo.products(source.id).filter { it.externalId !in seen && it.state != ProductState.ARCHIVED }.forEach {
-                repo.applyCheck(it.id, CheckResult.NotFound)
-                report = report.copy(notFound = report.notFound + 1)
+                if (it.externalId in spared) {
+                    repo.applyCheck(it.id, CheckResult.LoadFailed("missing in only some of the suspicious checks"))
+                } else {
+                    repo.applyCheck(it.id, CheckResult.NotFound)
+                    report = report.copy(notFound = report.notFound + 1)
+                }
             }
         }
         sources.acceptGoodLoad(source.id, load.etag, load.lastModified)
@@ -116,10 +123,16 @@ class ProductChecker(private val repo: ProductRepository, private val sources: P
         }
     }
 
-    /** The source address itself is gone. For a page with several live products that is more likely a moved page. */
+    /**
+     * The source address itself is gone. For a page with several products that is more likely a moved page. A feed's
+     * products outside its last load (older entries that fell off it) are not judged at all, as everywhere else.
+     */
     private fun gone(source: CatalogSource): CheckReport {
-        if (live(source).size > 1) return failAll(source, "the source page was not found (404); not judging its products")
-        return applyToAll(source, CheckReport()) { CheckResult.NotFound }
+        val onSale = repo.products(source.id).count { it.state in LIVE_STATES && it.counters.notFoundLoads == 0 }
+        if (onSale > 1) return failAll(source, "the source page was not found (404); not judging its products")
+        return applyToAll(source, CheckReport()) {
+            if (source.kind == SourceKind.FEED && !(source.goodLoads > 0 && inLastLoad(source, it))) null else CheckResult.NotFound
+        }
     }
 
     private fun failAll(source: CatalogSource, reason: String): CheckReport =
@@ -140,9 +153,5 @@ class ProductChecker(private val repo: ProductRepository, private val sources: P
         const val MASS_LOSS_MIN = 3
         const val MASS_LOSS_CONFIRMATIONS = 3
         private val LIVE_STATES = setOf(ProductState.ACTIVE, ProductState.SOLD_OUT, ProductState.UNKNOWN)
-
-        internal fun signature(ids: Collection<String>): String =
-            MessageDigest.getInstance("SHA-256").digest(ids.sorted().joinToString("\n").toByteArray(Charsets.UTF_8))
-                .joinToString("") { "%02x".format(it) }
     }
 }

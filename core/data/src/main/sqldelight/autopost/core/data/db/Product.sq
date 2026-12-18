@@ -56,7 +56,8 @@ CREATE TABLE product_history (
     at_ms INTEGER NOT NULL,
     kind TEXT NOT NULL CHECK (kind IN (
         'CREATED', 'PRICE_CHANGED', 'PRICE_HELD', 'PRICE_CONFIRMED', 'PRICE_RELEASED',
-        'STOCK_CHANGED', 'CONTENT_CHANGED', 'STATE_CHANGED', 'ARCHIVED', 'UNARCHIVED', 'CHANNEL_POST_DELETED'
+        'STOCK_CHANGED', 'CONTENT_CHANGED', 'STATE_CHANGED', 'ARCHIVED', 'UNARCHIVED', 'CHANNEL_POST_DELETED',
+        'ID_CHANGED'
     )),
     price_minor INTEGER,
     currency TEXT,
@@ -152,6 +153,12 @@ SELECT * FROM product ORDER BY id;
 
 otherWithContentHash:
 SELECT id FROM product WHERE content_hash = ? AND id <> ? AND state NOT IN ('ARCHIVED', 'DELISTED') ORDER BY id LIMIT 1;
+
+twinInSource:
+SELECT id FROM product WHERE source_id = ? AND content_hash = ? AND state <> 'ARCHIVED' AND external_id NOT IN ? ORDER BY id LIMIT 1;
+
+setExternalId:
+UPDATE product SET external_id = ?, updated_at_ms = ? WHERE id = ?;
 
 updateContent:
 UPDATE product SET title = ?, description = ?, image_url = ?, content_hash = ?, updated_at_ms = ? WHERE id = ?;

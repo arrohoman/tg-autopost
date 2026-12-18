@@ -68,6 +68,23 @@ class ProductRepository(private val db: AutopostDatabase, private val clock: Clo
             }
         }
 
+    /**
+     * A listing with an id this source does not know, but the same words and image as one of its products that is not
+     * in the current load ([seen] holds the load's ids): the source changed the product's address. The product takes the
+     * new id, so its history, post texts and approvals stay with it. Returns whether that happened.
+     */
+    fun rekeyTwin(sourceId: Long, listing: ProductListing, seen: Set<String>): Boolean = DbLock.run {
+        db.transactionWithResult {
+            if (q.productBySourceExternal(sourceId, listing.externalId).executeAsOneOrNull() != null) return@transactionWithResult false
+            val twin = q.twinInSource(sourceId, ProductHashes.content(listing), seen).executeAsOneOrNull()
+                ?: return@transactionWithResult false
+            val row = q.productById(twin).executeAsOne().toProduct()
+            q.setExternalId(listing.externalId, clock.instant().toEpochMilli(), twin)
+            record(twin, HistoryKind.ID_CHANGED, row.snapshot(), "${row.externalId} to ${listing.externalId}")
+            true
+        }
+    }
+
     private fun create(sourceId: Long, listing: ProductListing, contentHash: String, type: ProductType): Long {
         val now = clock.instant().toEpochMilli()
         val state = if (listing.inStock) ProductState.ACTIVE else ProductState.SOLD_OUT

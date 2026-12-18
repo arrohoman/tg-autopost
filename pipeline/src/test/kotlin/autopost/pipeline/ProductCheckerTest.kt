@@ -268,16 +268,20 @@ class ProductCheckerTest {
     }
 
     @Test
-    fun `a product whose address changed comes back under its new id instead of being blocked by its old twin`(): Unit = withKit {
+    fun `a delisted product listed again under a new address comes back as itself`(): Unit = withKit {
         val shared = "https://shop.example/i/shared.png"
         helper.answer = { _, _ -> okPage(item("old-a", image = shared), item("b", title = "B")) }
         run()
+        val id = db.repo.productFor(source.id, "old-a")!!.id
         helper.answer = { _, _ -> okPage(item("b", title = "B")) }
         repeat(3) { run() }
-        assertEquals(ProductState.DELISTED, db.repo.productFor(source.id, "old-a")?.state)
+        assertEquals(ProductState.DELISTED, db.repo.product(id)?.state)
         helper.answer = { _, _ -> okPage(item("new-a", image = shared), item("b", title = "B")) }
-        assertEquals(1, run().created)
-        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "new-a")?.state)
+        run()
+        // The same product takes the new id (history kept) and is back on sale, never blocked as a duplicate.
+        assertEquals(id, db.repo.productFor(source.id, "new-a")?.id)
+        assertTrue(db.repo.product(id)?.state != ProductState.DELISTED)
+        assertTrue(db.repo.history(id).any { it.kind == HistoryKind.ID_CHANGED })
     }
 
     @Test
@@ -349,5 +353,55 @@ class ProductCheckerTest {
         helper.answer = { _, _ -> status("not_found") }
         repeat(5) { assertTrue(run().failed != null) }
         assertTrue(db.repo.products(source.id).none { it.state == ProductState.DELISTED })
+    }
+
+    @Test
+    fun `a page that shows a different part of its products each time is still judged, and new products come in`(): Unit = withKit {
+        val all = (1..10).map { "p$it" }
+        helper.answer = { _, _ -> okPage(*all.map { item(it, title = "Pack $it") }.toTypedArray()) }
+        run()
+        val random = java.util.Random(7)
+        var created = false
+        var stuck = 0
+        repeat(9) {
+            val shown = all.shuffled(random).take(4)
+            helper.answer =
+                { _, _ -> okPage(*(shown.map { item(it, title = "Pack $it") } + item("new", title = "New pack")).toTypedArray()) }
+            val report = run()
+            if (report.failed?.contains("check 1 of 3") == true) stuck++
+            if (db.repo.productFor(source.id, "new") != null) created = true
+        }
+        assertTrue(created, "the new product never came in")
+        assertTrue(stuck <= 3, "check 1 of 3 came $stuck times: the count keeps starting again")
+    }
+
+    @Test
+    fun `a 404 on a feed never delists the entries that fell off it`(): Unit = withKit {
+        val feed = db.website("https://shop.example/feed.xml", SourceKind.FEED)
+        helper.answer = { _, _ -> okPage(*(1..20).map { item("e$it", title = "Entry $it") }.toTypedArray()) }
+        checker.check(feed)
+        helper.answer = { _, _ -> okPage(item("e1", title = "Entry 1")) }
+        checker.check(feed)
+        helper.answer = { _, _ -> status("not_found") }
+        // A missing feed with many products on sale is more likely moved than empty: a failed load, nothing delisted.
+        repeat(3) { assertTrue(checker.check(feed).failed!!.contains("404")) }
+        assertTrue(db.repo.products(feed.id).none { it.state == ProductState.DELISTED })
+    }
+
+    @Test
+    fun `when a site changes every product address the products keep their history under the new ids`(): Unit = withKit {
+        val ids = listOf("a", "b", "c", "d", "e")
+        helper.answer =
+            { _, _ -> okPage(*ids.map { item("old-$it", title = "Pack $it", image = "https://shop.example/i/$it.png") }.toTypedArray()) }
+        run()
+        val before = db.repo.products(source.id).associate { it.title to it.id }
+        helper.answer =
+            { _, _ -> okPage(*ids.map { item("new-$it", title = "Pack $it", image = "https://shop.example/i/$it.png") }.toTypedArray()) }
+        repeat(3) { run() }
+        val after = db.repo.products(source.id)
+        assertEquals(5, after.size)
+        assertTrue(after.all { it.externalId.startsWith("new-") && it.state == ProductState.ACTIVE }, "$after")
+        assertEquals(before, after.associate { it.title to it.id })
+        assertTrue(after.all { p -> db.repo.history(p.id).any { it.kind == HistoryKind.ID_CHANGED } })
     }
 }

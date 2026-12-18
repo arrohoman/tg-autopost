@@ -74,16 +74,22 @@ class ProductSources(private val db: AutopostDatabase, private val clock: Clock,
         }
     }
 
+    /** How many suspicious checks in a row a source has had, and what was missing in every one of them. */
+    data class Suspicion(val count: Int, val missingEveryTime: Set<String>)
+
     /**
-     * Records one more check that shows the same suspicious loss ([signature] names what seems lost) and returns how many
-     * checks in a row have shown exactly that. A different loss starts the count again.
+     * Records one more suspicious check ([missing] names what seems lost) and returns how many came in a row, whatever
+     * was missing each time, with the ids missing in all of them. Counting in a row whatever the set means a page that
+     * shows a different part of its products each time is still judged after a few checks, instead of never.
      */
-    fun suspect(sourceId: Long, signature: String): Int = DbLock.run {
+    fun suspect(sourceId: Long, missing: Set<String>): Suspicion = DbLock.run {
         db.transactionWithResult {
             val row = q.sourceById(sourceId).executeAsOne()
-            val count = if (row.suspect_signature == signature) row.suspect_count.toInt() + 1 else 1
-            q.setSuspicion(signature, count.toLong(), sourceId)
-            count
+            val before = row.suspect_signature?.takeIf { row.suspect_count > 0 }?.split(SEPARATOR)?.toSet()
+            val every = before?.intersect(missing) ?: missing
+            val count = row.suspect_count.toInt() + 1
+            q.setSuspicion(every.sorted().joinToString(SEPARATOR), count.toLong(), sourceId)
+            Suspicion(count, every)
         }
     }
 
@@ -104,4 +110,8 @@ class ProductSources(private val db: AutopostDatabase, private val clock: Clock,
     fun accountWaitUntil(accountId: Long): Instant? = DbLock.run { q.waitFor(accountId).executeAsOneOrNull()?.let(Instant::ofEpochMilli) }
 
     fun touchSourceRun(sourceId: Long): Unit = DbLock.run { q.touchSourceRun(clock.instant().toEpochMilli(), sourceId) }
+
+    private companion object {
+        const val SEPARATOR = "\n"
+    }
 }
