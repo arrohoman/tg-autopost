@@ -1,0 +1,75 @@
+name: TDLib
+
+# Builds the pinned TDLib (native/tdlib/tdlib.properties) for Windows x64 and publishes it as a
+# release of this repository, once per pin. The app build downloads it and checks its SHA-256.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - native/tdlib/**
+      - .github/workflows/tdlib.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tdlib
+  cancel-in-progress: false
+
+jobs:
+  windows-x64:
+    name: Build tdjson.dll (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the pin
+        id: pin
+        shell: pwsh
+        run: |
+          $p = ConvertFrom-StringData (Get-Content native/tdlib/tdlib.properties -Raw)
+          "version=$($p.version)" >> $env:GITHUB_OUTPUT
+          "tag=$($p.releaseTag)" >> $env:GITHUB_OUTPUT
+          "asset=$($p.asset)" >> $env:GITHUB_OUTPUT
+
+      - name: Check for an existing release
+        id: existing
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${{ steps.pin.outputs.tag }}" --repo "${{ github.repository }}" *> $null
+          "found=$($LASTEXITCODE -eq 0)".ToLower() >> $env:GITHUB_OUTPUT
+          $global:LASTEXITCODE = 0
+
+      - name: Build
+        if: steps.existing.outputs.found != 'true'
+        shell: pwsh
+        run: ./native/tdlib/build-windows.ps1 -OutDir dist/payload -WorkDir ${{ runner.temp }}/tdlib
+
+      - name: Smoke test and dependency list
+        if: steps.existing.outputs.found != 'true'
+        shell: pwsh
+        run: |
+          python native/tdlib/smoke_test.py dist/payload/tdjson.dll "${{ steps.pin.outputs.version }}"
+          $dumpbin = Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
+          if ($dumpbin) { & $dumpbin.FullName /dependents dist/payload/tdjson.dll }
+
+      - name: Publish release
+        if: steps.existing.outputs.found != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $asset = "dist/${{ steps.pin.outputs.asset }}"
+          Compress-Archive -Path dist/payload/* -DestinationPath $asset
+          $hash = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLower()
+          "$hash  ${{ steps.pin.outputs.asset }}" | Set-Content -Encoding ascii -NoNewline dist/SHA256SUMS
+          Write-Output "::notice title=TDLib asset SHA-256::$hash"
+          $notes = "TDLib ${{ steps.pin.outputs.version }} for Windows x64 (tdjson.dll, static OpenSSL, zlib and C runtime).`nBuilt by $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID from native/tdlib/tdlib.properties.`nSHA-256 of the zip: $hash"
+          gh release create "${{ steps.pin.outputs.tag }}" $asset dist/SHA256SUMS `
+            --repo "${{ github.repository }}" --target "${{ github.sha }}" `
+            --title "TDLib ${{ steps.pin.outputs.version }} (Windows x64)" --notes $notes
