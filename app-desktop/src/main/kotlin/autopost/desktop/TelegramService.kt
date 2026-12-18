@@ -13,6 +13,7 @@ import autopost.core.domain.BuildProfile
 import autopost.core.domain.HealthEventType
 import autopost.core.domain.Outcome
 import autopost.core.domain.PauseReason
+import autopost.core.domain.PauseTransitions
 import autopost.core.domain.SignInStep
 import autopost.core.domain.TelegramEnvironment
 import autopost.core.domain.flatMap
@@ -91,9 +92,15 @@ class TelegramService(
             override fun live(accountId: Long): TelegramSignIn? = sessions[accountId]
 
             override fun open(accountId: Long): Outcome<TelegramSignIn, SignInStartProblem> = openSession(accountId, forRemoval = true)
+
+            // Under the sign-in lock, so a sign-in that has passed its check cannot overlap the start of a removal.
+            override fun beginRemoval(accountId: Long): Boolean = signInLock.withLock { removing.add(accountId) }
+
+            override fun endRemoval(accountId: Long) {
+                removing.remove(accountId)
+            }
         },
         logoutWaitMs,
-        removing,
         ::refresh,
     )
     private val _cards = MutableStateFlow(health.cards())
@@ -192,11 +199,15 @@ class TelegramService(
     /** Reconnects accounts that were signed in, so a session ended elsewhere is noticed at start. */
     fun resumeSignedInAccounts() {
         if (!apiKeys.saved()) return
-        accounts.all().filter { it.status == AccountAuthStatus.READY.name }.forEach { account ->
+        accounts.all().filter { it.status == AccountAuthStatus.READY.name && !hasConflict(it.id) }.forEach { account ->
             val result = signIn(account.id)
             if (result is Outcome.Err) log.warn("Could not resume account ${account.id}: ${result.error}")
         }
     }
+
+    /** A duplicate or wrong-account slot is not reconnected at start: it stays stopped until it is removed. */
+    private fun hasConflict(accountId: Long): Boolean =
+        health.card(accountId).pause?.reason?.let(PauseTransitions::isAccountConflict) == true
 
     suspend fun signOut(accountId: Long) {
         sessions[accountId]?.logOut()
@@ -213,8 +224,6 @@ class TelegramService(
 
     /** Ties the Telegram user to its slot. The same Telegram account in a second slot is paused, not linked. */
     private fun onReady(accountId: Long, telegramUserId: Long) {
-        // The remover is signing this account out. Nothing here may relink it or close its client under it.
-        if (accountId in removing) return
         when (val link = health.linkTelegramUser(accountId, telegramUserId, LOCAL_USER)) {
             is LinkResult.Duplicate -> stopConflicting(accountId, "is the same Telegram account as account ${link.existingAccountId}")
             is LinkResult.DifferentUser -> stopConflicting(accountId, "was signed in as a different Telegram account than it belongs to")
@@ -225,6 +234,8 @@ class TelegramService(
 
     /** The slot is paused for good reason; its client is closed too, so nothing runs for an account that conflicts. */
     private fun stopConflicting(accountId: Long, why: String) {
+        // The remover is signing this account out and needs its client; it closes it itself.
+        if (accountId in removing) return
         log.warn("Account $accountId $why; paused and its client closed")
         scope.launch { sessions[accountId]?.close() }
     }

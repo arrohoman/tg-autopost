@@ -233,6 +233,7 @@ class TelegramSignInTest {
         }
         runCurrent()
         assertEquals(AccountAuthStatus.SIGNED_OUT, h.signIn.view.value.status)
+        assertTrue(h.signIn.sawLoggingOut, "TDLib reported the logout, so it is real")
     }
 
     @Test

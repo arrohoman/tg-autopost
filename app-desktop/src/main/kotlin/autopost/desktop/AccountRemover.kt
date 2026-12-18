@@ -47,6 +47,11 @@ internal interface SessionAccess {
     fun live(accountId: Long): TelegramSignIn?
 
     fun open(accountId: Long): Outcome<TelegramSignIn, SignInStartProblem>
+
+    /** Marks the account as being removed, so no sign-in can start for it. False when a removal is already running. */
+    fun beginRemoval(accountId: Long): Boolean
+
+    fun endRemoval(accountId: Long)
 }
 
 /**
@@ -59,7 +64,6 @@ internal class AccountRemover(
     private val telegramRoot: Path,
     private val sessions: SessionAccess,
     private val waitMs: Long,
-    private val removing: MutableSet<Long>,
     private val onChanged: () -> Unit,
 ) {
     private val log: Logger = services.logs.logger(autopost.core.logging.LogChannel.TDLIB, "remove")
@@ -76,11 +80,11 @@ internal class AccountRemover(
 
     private suspend fun removeNow(accountId: Long, allowWithoutLogout: Boolean): RemoveResult {
         // From here no sign-in can start for this account, and a second removal waits its turn at the caller.
-        if (!removing.add(accountId)) return RemoveResult.Failed(RemoveProblem.NOT_FOUND)
+        if (!sessions.beginRemoval(accountId)) return RemoveResult.Failed(RemoveProblem.NOT_FOUND)
         try {
             return removeChecked(accountId, allowWithoutLogout)
         } finally {
-            removing.remove(accountId)
+            sessions.endRemoval(accountId)
         }
     }
 
@@ -126,23 +130,25 @@ internal class AccountRemover(
         val step = withTimeoutOrNull(waitMs) { session.view.first { it.state.step in SETTLED }.state.step } ?: return false
         return when (step) {
             SignInStep.READY -> logOutAndWait(session)
-            SignInStep.CLOSED -> false
+            // Closed on its own: only a logout that TDLib itself reported (one that was pending and has now finished) counts.
+            SignInStep.CLOSED -> session.sawLoggingOut
             else -> session.close(waitMs)
         }
     }
 
+    /**
+     * A saved status that says the session is over is trusted only when nothing of TDLib is left on disk and no client
+     * is running. With TDLib data on disk the status may be ahead of Telegram (a logout that was asked for and never
+     * finished, for instance), so the client is started and its own state decides.
+     */
     private fun sessionKnownOver(account: AccountRecord, live: TelegramSignIn?): Boolean {
-        val status = account.status
-        val over = status == AccountAuthStatus.SIGNED_OUT.name ||
-            status == AccountAuthStatus.SIGNED_OUT_ELSEWHERE.name ||
-            status == AccountAuthStatus.STOPPED.name
-        // A new account that never started a client has no session anywhere.
-        val neverStarted = status == NEW && live == null && !hasFiles(AccountFolder.forAccount(telegramRoot, account.id).root)
-        return over || neverStarted
+        val saysOver = account.status in OVER_STATUSES || account.status == NEW
+        return saysOver && live == null && !hasTdlibData(AccountFolder.forAccount(telegramRoot, account.id).root)
     }
 
-    private fun hasFiles(folder: Path): Boolean =
-        Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS) && Files.newDirectoryStream(folder).use { it.iterator().hasNext() }
+    /** Any real file under the folder: a database, a binlog, a download. Empty folders do not count. */
+    private fun hasTdlibData(folder: Path): Boolean = Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS) &&
+        Files.walk(folder).use { tree -> tree.anyMatch { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) } }
 
     /** Signed out only when TDLib itself reported the logout and then closed. A close we caused proves nothing. */
     private suspend fun logOutAndWait(session: TelegramSignIn): Boolean {
@@ -158,6 +164,11 @@ internal class AccountRemover(
         const val LOCAL_USER = "local-user"
         const val REMOVED = "REMOVED"
         const val NEW = "NEW"
+        val OVER_STATUSES = setOf(
+            AccountAuthStatus.SIGNED_OUT.name,
+            AccountAuthStatus.SIGNED_OUT_ELSEWHERE.name,
+            AccountAuthStatus.STOPPED.name,
+        )
 
         /**
          * Where a started client settles: signed in, or sure not to be signed in (it waits for a phone number, a code,

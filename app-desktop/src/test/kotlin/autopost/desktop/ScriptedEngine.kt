@@ -19,6 +19,9 @@ internal class ScriptedEngine : TdJsonEngine {
     /** When false, logOut is accepted but the session never ends, as with a network that is down. */
     @Volatile var logOutEnds: Boolean = true
 
+    /** When true a logOut gets as far as "logging out" and no further, as with a network that is down. */
+    @Volatile var logOutStopsAtLoggingOut: Boolean = false
+
     /** When true a logOut makes the client close without ever reporting that it is logging out (so nothing proves a logout). */
     @Volatile var logOutSkipsLoggingOut: Boolean = false
 
@@ -66,7 +69,11 @@ internal class ScriptedEngine : TdJsonEngine {
             }
             type == "close" && !ignoreClose -> listOf("Closing", "Closed").forEach { auth(clientId, "authorizationState$it") }
             type == "logOut" && logOutEnds && clientId in parametersSet -> {
-                val steps = if (logOutSkipsLoggingOut) listOf("Closing", "Closed") else listOf("LoggingOut", "Closing", "Closed")
+                val steps = when {
+                    logOutStopsAtLoggingOut -> listOf("LoggingOut")
+                    logOutSkipsLoggingOut -> listOf("Closing", "Closed")
+                    else -> listOf("LoggingOut", "Closing", "Closed")
+                }
                 steps.forEach { auth(clientId, "authorizationState$it") }
             }
         }

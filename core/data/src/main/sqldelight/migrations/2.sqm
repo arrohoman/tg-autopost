@@ -32,5 +32,7 @@ CREATE INDEX removed_account_user ON removed_account(telegram_user_id);
 CREATE TABLE account_pause (
     account_id INTEGER NOT NULL PRIMARY KEY REFERENCES account(id),
     reason TEXT NOT NULL CHECK (reason IN ('OWNER', 'WARNING', 'LOW_HEALTH', 'SESSION_ENDED', 'DUPLICATE_ACCOUNT', 'DIFFERENT_USER')),
-    paused_at_ms INTEGER NOT NULL
+    paused_at_ms INTEGER NOT NULL,
+    -- The pause a stronger one (a duplicate or wrong account) replaced, so it comes back when that one is cleared.
+    previous_reason TEXT CHECK (previous_reason IN ('OWNER', 'WARNING', 'LOW_HEALTH', 'SESSION_ENDED', 'DUPLICATE_ACCOUNT', 'DIFFERENT_USER'))
 );

@@ -11,7 +11,7 @@ import autopost.core.domain.ResumeRules
 import java.time.Clock
 import java.time.Instant
 
-data class AccountPause(val reason: PauseReason, val since: Instant)
+data class AccountPause(val reason: PauseReason, val since: Instant, val previous: PauseReason? = null)
 
 data class LastWarning(val type: HealthEventType, val at: Instant, val detail: String)
 
@@ -122,7 +122,7 @@ class AccountHealthRepository(
     fun cards(): List<AccountCard> = DbLock.run { accounts.all().map { card(it.id) } }
 
     private fun pauseOf(accountId: Long): AccountPause? = db.accountHealthQueries.pauseFor(accountId).executeAsOneOrNull()?.let {
-        AccountPause(PauseReason.valueOf(it.reason), Instant.ofEpochMilli(it.paused_at_ms))
+        AccountPause(PauseReason.valueOf(it.reason), Instant.ofEpochMilli(it.paused_at_ms), it.previous_reason?.let(PauseReason::valueOf))
     }
 
     private fun pauseInside(accountId: Long, reason: PauseReason, actor: String) {
@@ -135,7 +135,9 @@ class AccountHealthRepository(
             }
             next != current.reason -> {
                 // A pause the owner chose gives way to the real reason, so the owner is told about it.
-                db.accountHealthQueries.changePauseReason(next.name, accountId)
+                // Keep what was hidden: a conflict can cover a warning, and the warning must come back with it gone.
+                val hidden = current.reason.takeUnless { PauseTransitions.isAccountConflict(it) } ?: current.previous
+                db.accountHealthQueries.changePauseReason(next.name, hidden?.name, accountId)
                 audit.append(actor, "account.pause_reason_changed", "account:$accountId", "${current.reason} to $next")
             }
         }
@@ -168,6 +170,7 @@ class AccountHealthRepository(
                     LinkResult.Duplicate(other)
                 }
                 else -> {
+                    clearResolvedConflict(accountId, actor)
                     // Only the first time this slot meets this Telegram user.
                     val inheritId = removedId?.takeIf { expected == null }
                     if (inheritId != null) inheritFrom(inheritId, accountId, actor)
@@ -178,10 +181,32 @@ class AccountHealthRepository(
         }
     }
 
+    /**
+     * The slot now links cleanly, so a leftover duplicate or different-user pause no longer applies. The slot does not
+     * start by itself: the pause becomes an owner pause, and only a person resumes (guardrail 3).
+     */
+    private fun clearResolvedConflict(accountId: Long, actor: String) {
+        val stale = pauseOf(accountId)?.takeIf { PauseTransitions.isAccountConflict(it.reason) } ?: return
+        // Back to what it was under the conflict (a warning stays a warning), or to an owner pause.
+        val restored = stale.previous ?: PauseReason.OWNER
+        db.accountHealthQueries.changePauseReason(restored.name, null, accountId)
+        audit.append(
+            actor,
+            "account.conflict_cleared",
+            "account:$accountId",
+            "was ${stale.reason}; now $restored, waits for a person to resume",
+        )
+    }
+
     private fun inheritFrom(removedId: Long, accountId: Long, actor: String) {
         db.accountHealthQueries.copyEvents(accountId, removedId)
-        // The pause goes through the same ranking as any other, so an owner pause on the new slot gives way to it.
-        pauseOf(removedId)?.let { pauseInside(accountId, it.reason, actor) }
+        // Only what happened to the Telegram account comes along. "Duplicate" and "different user" describe the old slot,
+        // not the account, and inheriting them would lock the account out of every new slot for good. A warning that a
+        // conflict was covering does come along. The pause goes through the same ranking as any other, so an owner pause
+        // on the new slot gives way to it.
+        val pause = pauseOf(removedId)
+        val carried = pause?.reason?.takeUnless { PauseTransitions.isAccountConflict(it) } ?: pause?.previous
+        carried?.let { pauseInside(accountId, it, actor) }
         audit.append(actor, "account.health_inherited", "account:$accountId", "from removed account:$removedId")
     }
 

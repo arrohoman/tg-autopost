@@ -260,4 +260,70 @@ class AccountHealthRepositoryTest {
         k.health.pause(id, PauseReason.OWNER, "owner")
         assertEquals(PauseReason.WARNING, k.health.card(id).pause?.reason)
     }
+
+    @Test
+    fun `a wrong-account pause belongs to the slot, so removing it and adding the account again is not locked out`(): Unit = withKit { k ->
+        val slot1 = k.newAccount("Slot 1")
+        k.signedInAs(slot1, 111)
+        k.signedInAs(slot1, 222) // someone signed it in as another account: DIFFERENT_USER
+        assertEquals(PauseReason.DIFFERENT_USER, k.health.card(slot1).pause?.reason)
+
+        // The screen says: remove it, and add the account again if needed.
+        k.accounts.markRemoved(slot1, "owner")
+        val slot2 = k.newAccount("Slot 2")
+        assertEquals(LinkResult.Linked(inheritedFrom = slot1), k.signedInAs(slot2, 111))
+
+        assertEquals(null, k.health.card(slot2).pause, "the wrong-account pause is about the old slot, not about the account")
+        assertEquals(100, k.health.score(slot2))
+    }
+
+    @Test
+    fun `a duplicate that is no longer a copy waits for a person instead of staying locked`(): Unit = withKit { k ->
+        val original = k.newAccount("Original")
+        val copy = k.newAccount("Copy")
+        k.signedInAs(original, 42)
+        k.signedInAs(copy, 42)
+        assertEquals(PauseReason.DUPLICATE_ACCOUNT, k.health.card(copy).pause?.reason)
+
+        k.accounts.markRemoved(original, "owner")
+        // The copy signs in again at the next start and now links cleanly.
+        assertEquals(LinkResult.Linked(inheritedFrom = original), k.signedInAs(copy, 42))
+
+        assertEquals(PauseReason.OWNER, k.health.card(copy).pause?.reason, "still paused: only a person resumes")
+        assertTrue(k.audit.recent(100).any { it.action == "account.conflict_cleared" })
+        assertEquals(ResumeResult.Resumed, k.health.resume(copy, "owner"))
+    }
+
+    @Test
+    fun `a warning is still inherited when the removed slot also had a conflict`(): Unit = withKit { k ->
+        val first = k.newAccount("First")
+        k.signedInAs(first, 7)
+        k.health.record(first, HealthEventType.SPAM_LIMIT, "PEER_FLOOD", "telegram")
+        k.signedInAs(first, 8) // WARNING first, then a different user: the conflict outranks it on the old slot
+        k.accounts.markRemoved(first, "owner")
+
+        val again = k.newAccount("Again")
+        k.signedInAs(again, 7)
+        assertEquals(
+            PauseReason.WARNING,
+            k.health.card(again).pause?.reason,
+            "the account's warning survives; the slot's conflict does not",
+        )
+        assertEquals(60, k.health.score(again))
+    }
+
+    @Test
+    fun `a warning hidden under a conflict comes back when the conflict clears`(): Unit = withKit { k ->
+        val slot = k.newAccount()
+        k.signedInAs(slot, 7)
+        k.health.record(slot, HealthEventType.SPAM_LIMIT, "PEER_FLOOD", "telegram")
+        k.signedInAs(slot, 8)
+        assertEquals(PauseReason.DIFFERENT_USER, k.health.card(slot).pause?.reason)
+        assertEquals(PauseReason.WARNING, k.health.card(slot).pause?.previous)
+
+        // Its own account signs in again: the conflict is over, the warning is not.
+        k.signedInAs(slot, 7)
+        assertEquals(PauseReason.WARNING, k.health.card(slot).pause?.reason)
+        assertEquals(null, k.health.card(slot).pause?.previous)
+    }
 }

@@ -353,6 +353,59 @@ class AccountRemovalSafetyTest {
         assertEquals(RemoveResult.Failed(RemoveProblem.LOGOUT_FAILED), t.removeAccount(id))
         assertTrue(folder.exists(), "the session may still be active on Telegram, so nothing is deleted")
     }
+
+    @Test
+    fun `a logout that never finished is not taken for one on a second try, even after a restart`(): Unit = runBlocking {
+        engine.logOutStopsAtLoggingOut = true
+        val first = service()
+        val id = first.signInAll(1).single()
+        val folder = Path.of(services.accounts.byId(id)!!.sessionFolder)
+        // What TDLib keeps on disk while the session still exists.
+        folder.resolve("db").createDirectories().resolve("td.binlog").writeText("x")
+
+        assertEquals(RemoveResult.Failed(RemoveProblem.LOGOUT_FAILED), first.removeAccount(id))
+        withTimeout(10_000) { first.cards.first { list -> list.single().account.status == AccountAuthStatus.SIGNED_OUT.name } }
+        first.close()
+
+        // The saved status now says "signed out", but Telegram never confirmed it and its data is still on disk.
+        val second = service()
+        assertEquals(RemoveResult.Failed(RemoveProblem.LOGOUT_FAILED), second.removeAccount(id))
+        assertTrue(folder.exists(), "nothing is deleted while the session may still be active")
+        assertTrue("tdlib.$id.db_key.sealed" in secretFiles())
+    }
+
+    @Test
+    fun `a signed-out account with nothing of TDLib left on disk is removed without starting a client`(): Unit = runBlocking {
+        val t = service()
+        val id = t.signInAll(1).single()
+        t.signOut(id)
+        withTimeout(10_000) { t.cards.first { list -> list.single().account.status == AccountAuthStatus.SIGNED_OUT.name } }
+        withTimeout(10_000) { while (engine.requests.none { it.second.contains("\"logOut\"") }) kotlinx.coroutines.delay(20) }
+        val clientsBefore = engine.requests.map { it.first }.toSet()
+
+        assertEquals(RemoveResult.Removed(loggedOut = true), t.removeAccount(id))
+        assertEquals(clientsBefore, engine.requests.map { it.first }.toSet(), "no new client was needed")
+    }
+
+    @Test
+    fun `a slot that conflicts with another is not reconnected at the next start`(): Unit = runBlocking {
+        engine.userIdFor = { clientId -> if (clientId == 1) 111L else 222L }
+        val first = service()
+        val id = first.signInAll(1).single()
+        withTimeout(10_000) { first.cards.first { list -> list.any { it.account.telegramUserId == 111L } } }
+        first.close()
+
+        val second = service()
+        second.resumeSignedInAccounts()
+        withTimeout(10_000) { second.cards.first { list -> list.any { it.pause?.reason == PauseReason.DIFFERENT_USER } } }
+        second.close()
+        val clients = engine.requests.map { it.first }.toSet()
+
+        val third = service()
+        third.resumeSignedInAccounts()
+        kotlinx.coroutines.delay(300)
+        assertEquals(clients, engine.requests.map { it.first }.toSet(), "no client was started for the conflicting slot of account $id")
+    }
 }
 
 class RemoveSessionsCommandTest {

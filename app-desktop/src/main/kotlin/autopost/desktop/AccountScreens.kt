@@ -35,6 +35,7 @@ import autopost.core.domain.AccountHealth
 import autopost.core.domain.AccountLimits
 import autopost.core.domain.Outcome
 import autopost.core.domain.PauseReason
+import autopost.core.domain.PauseTransitions
 import autopost.core.domain.SignInState
 import autopost.telegram.SignInError
 import autopost.telegram.TelegramSignIn
@@ -203,7 +204,8 @@ private fun AccountCardView(
                     } else {
                         TextButton(onClick = onResume) { Text(Strings["accounts.resume"]) }
                     }
-                    if (account.status == AccountAuthStatus.READY.name) {
+                    val stopped = card.pause?.reason?.let(PauseTransitions::isAccountConflict) == true
+                    if (account.status == AccountAuthStatus.READY.name && !stopped) {
                         TextButton(onClick = { onAction(AccountDialog.ConfirmSignOut(account.id)) }) { Text(Strings["accounts.signOut"]) }
                     }
                     TextButton(onClick = { onAction(AccountDialog.ConfirmRemove(account.id)) }) { Text(Strings["accounts.remove"]) }
