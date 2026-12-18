@@ -23,8 +23,11 @@ data class CatalogSource(
     val etag: String?,
     val lastModified: String?,
     val lastRunAt: Instant?,
-    /** Telegram told this account to wait; its channel is not read before this moment (guardrail 3). */
-    val blockedUntil: Instant? = null,
+    /** How many good loads were accepted. A product with [CatalogProduct.seenInLoad] equal to this was in the last one. */
+    val goodLoads: Long = 0,
+    /** How many checks in a row have shown the same suspicious loss (most products, or every post, gone at once). */
+    val suspectCount: Int = 0,
+    val suspectSignature: String? = null,
 )
 
 data class CatalogProduct(
@@ -49,6 +52,8 @@ data class CatalogProduct(
     val lastCheckedAt: Instant?,
     val lastGoodLoadAt: Instant?,
     val lastAlertAt: Instant?,
+    /** The good load of its source this product was last seen in (0: never seen in a counted load). */
+    val seenInLoad: Long = 0,
 ) {
     /** A new price is waiting for one confirmation. The planner must leave this product alone (Sprint 10). */
     val priceHeld: Boolean get() = pendingPrice != null

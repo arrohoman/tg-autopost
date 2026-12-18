@@ -24,7 +24,9 @@ internal fun SourceRow.toSource() = CatalogSource(
     etag,
     last_modified,
     last_run_ms?.let(Instant::ofEpochMilli),
-    blocked_until_ms?.let(Instant::ofEpochMilli),
+    good_loads,
+    suspect_count.toInt(),
+    suspect_signature,
 )
 
 internal fun ProductRow.toProduct() = CatalogProduct(
@@ -47,6 +49,7 @@ internal fun ProductRow.toProduct() = CatalogProduct(
     last_checked_ms?.let(Instant::ofEpochMilli),
     last_ok_ms?.let(Instant::ofEpochMilli),
     last_alert_ms?.let(Instant::ofEpochMilli),
+    seen_in_load,
 )
 
 internal fun HistoryDbRow.toHistory() = HistoryRow(

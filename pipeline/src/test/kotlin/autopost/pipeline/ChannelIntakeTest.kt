@@ -119,12 +119,14 @@ class ChannelIntakeTest {
     @Test
     fun `a deleted post archives its product and says why`(): Unit = withKit {
         channel.messages[1] = post()
+        channel.messages[2] = post(title = "Gift Card 50", price = "50.00 USD")
         run()
         channel.messages[1] = null
         assertEquals(CheckReport(notFound = 1), run())
-        val p = products().single()
+        val p = db.repo.productFor(source.id, "msg:1")!!
         assertEquals(ProductState.ARCHIVED, p.state)
         assertEquals(HistoryKind.CHANNEL_POST_DELETED, db.repo.history(p.id).last().kind)
+        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "msg:2")?.state)
         assertEquals(CheckReport(), run()) // nothing more to do the next time
     }
 
@@ -197,16 +199,54 @@ class ChannelIntakeTest {
     }
 
     @Test
-    fun `every known post vanishing at once archives nothing`(): Unit = withKit {
+    fun `every known post vanishing at once archives nothing until it is confirmed`(): Unit = withKit {
         channel.messages[1] = post()
         channel.messages[2] = post(title = "Gift Card 50", price = "50.00 USD")
         run()
         channel.messages[1] = null
         channel.messages[2] = null
-        assertEquals("every known post vanished at once; nothing was archived", run().failed)
+        assertEquals("every known post vanished at once (check 1 of 3); nothing archived yet", run().failed)
         assertTrue(products().none { it.state == ProductState.ARCHIVED })
         channel.messages[2] = post(title = "Gift Card 50", price = "50.00 USD") // access is back: only post 1 is really gone
         assertEquals(CheckReport(notFound = 1), run())
         assertEquals(1, products().count { it.state == ProductState.ARCHIVED })
+    }
+
+    @Test
+    fun `a channel the owner cleared and filled again is read, new posts come in and the old ones are archived`(): Unit = withKit {
+        channel.messages[1] = post()
+        channel.messages[2] = post(title = "Gift Card 50", price = "50.00 USD")
+        run()
+        channel.messages[1] = null
+        channel.messages[2] = null
+        channel.messages[3] = post(title = "Gift Card 100", price = "100.00 USD")
+        // A new post can be read, so access is proven and the deletions are real.
+        assertEquals(CheckReport(created = 1, notFound = 2), run())
+        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "msg:3")?.state)
+        assertEquals(2, products().count { it.state == ProductState.ARCHIVED })
+    }
+
+    @Test
+    fun `when every post stays gone, the loss is accepted on the third check, so nothing is stuck`(): Unit = withKit {
+        channel.messages[1] = post()
+        run()
+        channel.messages[1] = null // a one-post channel counts too: losing access must not archive it at once
+        assertEquals("every known post vanished at once (check 1 of 3); nothing archived yet", run().failed)
+        assertEquals("every known post vanished at once (check 2 of 3); nothing archived yet", run().failed)
+        assertEquals(ProductState.ACTIVE, products().single().state)
+        assertEquals(CheckReport(notFound = 1), run())
+        assertEquals(ProductState.ARCHIVED, products().single().state)
+        // Once accepted, later posts are read normally.
+        channel.messages[5] = post(title = "Gift Card 5", price = "5.00 USD")
+        assertEquals(CheckReport(created = 1), run())
+    }
+
+    @Test
+    fun `a channel listed while its account is told to wait waits too`(): Unit = withKit {
+        db.sources.blockAccountReads(source.accountId!!, clock.instant().plusSeconds(600))
+        val later = (db.sources.addChannel(-1002L, source.accountId!!, ProductType.GIFT_CARDS, "owner") as Outcome.Ok).value
+        channel.messages[1] = post()
+        assertTrue(intake.check(later).failed!!.startsWith("Telegram asked this account to wait until"))
+        assertTrue(channel.asked.isEmpty())
     }
 }

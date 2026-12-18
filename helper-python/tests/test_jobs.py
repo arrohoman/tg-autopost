@@ -5,14 +5,14 @@ import pytest
 from autopost_helper.fetch import HostPacer
 from autopost_helper.jobs import make_check_source, parse_only
 from autopost_helper.protocol import JobError
-from test_fetch import FakeResponse, FakeSession
+from test_fetch import FakeResponse, FakeSession, public
 
 PAGES = Path(__file__).parent / "pages"
 
 
 def handler(*responses):
     session = FakeSession(*responses)
-    return make_check_source(HostPacer(0), session), session
+    return make_check_source(HostPacer(0), session, resolve=public), session
 
 
 def test_check_source_fetches_then_parses():

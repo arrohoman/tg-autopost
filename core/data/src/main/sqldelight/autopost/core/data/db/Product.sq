@@ -12,7 +12,9 @@ CREATE TABLE product_source (
     last_modified TEXT,
     created_at_ms INTEGER NOT NULL,
     last_run_ms INTEGER,
-    blocked_until_ms INTEGER,
+    good_loads INTEGER NOT NULL DEFAULT 0,
+    suspect_signature TEXT,
+    suspect_count INTEGER NOT NULL DEFAULT 0,
     UNIQUE (kind, location)
 );
 
@@ -42,6 +44,7 @@ CREATE TABLE product (
     last_checked_ms INTEGER,
     last_ok_ms INTEGER,
     last_alert_ms INTEGER,
+    seen_in_load INTEGER NOT NULL DEFAULT 0,
     UNIQUE (source_id, external_id)
 );
 
@@ -85,6 +88,11 @@ CREATE TABLE channel_message (
     PRIMARY KEY (source_id, message_id)
 );
 
+CREATE TABLE telegram_wait (
+    account_id INTEGER NOT NULL PRIMARY KEY REFERENCES account(id),
+    until_ms INTEGER NOT NULL
+);
+
 lastInsertedId:
 SELECT last_insert_rowid();
 
@@ -106,11 +114,20 @@ SELECT * FROM product_source WHERE enabled = 1 ORDER BY id;
 setSourceEnabled:
 UPDATE product_source SET enabled = ? WHERE id = ?;
 
-setSourceValidators:
-UPDATE product_source SET etag = ?, last_modified = ?, last_run_ms = ? WHERE id = ?;
+goodLoad:
+UPDATE product_source SET etag = ?, last_modified = ?, good_loads = ?, suspect_signature = NULL, suspect_count = 0 WHERE id = ?;
 
-blockAccountReads:
-UPDATE product_source SET blocked_until_ms = ? WHERE account_id = ?;
+setSuspicion:
+UPDATE product_source SET suspect_signature = ?, suspect_count = ? WHERE id = ?;
+
+markSeen:
+UPDATE product SET seen_in_load = ? WHERE id = ?;
+
+waitFor:
+SELECT until_ms FROM telegram_wait WHERE account_id = ?;
+
+setWait:
+INSERT OR REPLACE INTO telegram_wait (account_id, until_ms) VALUES (?, ?);
 
 touchSourceRun:
 UPDATE product_source SET last_run_ms = ? WHERE id = ?;

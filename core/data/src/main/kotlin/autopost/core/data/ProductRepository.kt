@@ -46,22 +46,26 @@ class ProductRepository(private val db: AutopostDatabase, private val clock: Clo
     /**
      * A listing seen in a source. A new one becomes a product (unless it repeats a live product); one we know is
      * checked like any other load. [productType] overrides the source's own type for one post (a channel may mix).
+     * [seenInLoad] is the number of the accepted good load it was seen in (see [ProductSources.acceptGoodLoad]).
      */
-    fun ingest(sourceId: Long, listing: ProductListing, productType: ProductType? = null): IngestResult = DbLock.run {
-        db.transactionWithResult {
-            val known = q.productBySourceExternal(sourceId, listing.externalId).executeAsOneOrNull()
-            if (known !=
-                null
-            ) {
-                return@transactionWithResult IngestResult.Updated(known.id, applyLocked(known.id, CheckResult.Loaded(listing)))
+    fun ingest(sourceId: Long, listing: ProductListing, productType: ProductType? = null, seenInLoad: Long? = null): IngestResult =
+        DbLock.run {
+            db.transactionWithResult {
+                val known = q.productBySourceExternal(sourceId, listing.externalId).executeAsOneOrNull()
+                if (known != null) {
+                    val applied = applyLocked(known.id, CheckResult.Loaded(listing))
+                    seenInLoad?.let { q.markSeen(it, known.id) }
+                    return@transactionWithResult IngestResult.Updated(known.id, applied)
+                }
+                val hash = ProductHashes.content(listing)
+                val twin = q.otherWithContentHash(hash, NO_PRODUCT).executeAsOneOrNull()
+                if (twin != null) return@transactionWithResult IngestResult.Duplicate(twin)
+                val type = productType ?: ProductType.valueOf(q.sourceById(sourceId).executeAsOne().product_type)
+                val id = create(sourceId, listing, hash, type)
+                seenInLoad?.let { q.markSeen(it, id) }
+                IngestResult.Created(id)
             }
-            val hash = ProductHashes.content(listing)
-            val twin = q.otherWithContentHash(hash, NO_PRODUCT).executeAsOneOrNull()
-            if (twin != null) return@transactionWithResult IngestResult.Duplicate(twin)
-            val type = productType ?: ProductType.valueOf(q.sourceById(sourceId).executeAsOne().product_type)
-            IngestResult.Created(create(sourceId, listing, hash, type))
         }
-    }
 
     private fun create(sourceId: Long, listing: ProductListing, contentHash: String, type: ProductType): Long {
         val now = clock.instant().toEpochMilli()

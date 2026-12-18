@@ -231,16 +231,27 @@ class ProductRepositoryTest {
     }
 
     @Test
-    fun `a flood wait blocks every channel of the account and a shorter wait never shortens it`(): Unit = withKit {
-        val account = (AccountRepository(db.database, clock, audit).add("A", "owner") { "telegram/account-$it" } as Outcome.Ok).value.id
-        val one = (sources.addChannel(-1001L, account, ProductType.GIFT_CARDS, "owner") as Outcome.Ok).value
-        val two = (sources.addChannel(-1002L, account, ProductType.GIFT_CARDS, "owner") as Outcome.Ok).value
+    fun `a flood wait is kept per account, covers channels listed later, and a shorter wait never shortens it`(): Unit = withKit {
+        val accounts = AccountRepository(db.database, clock, audit)
+        val account = (accounts.add("A", "owner") { "telegram/account-$it" } as Outcome.Ok).value.id
+        val other = (accounts.add("B", "owner") { "telegram/account-$it" } as Outcome.Ok).value.id
+        assertNull(sources.accountWaitUntil(account))
         val long = clock.instant().plus(Duration.ofHours(6))
         sources.blockAccountReads(account, long)
         sources.blockAccountReads(account, clock.instant().plusSeconds(30))
-        assertEquals(long, sources.sourceById(one.id)?.blockedUntil)
-        assertEquals(long, sources.sourceById(two.id)?.blockedUntil)
-        assertNull(sources.sourceById(source.id)?.blockedUntil)
+        assertEquals(long, sources.accountWaitUntil(account))
+        assertNull(sources.accountWaitUntil(other))
+    }
+
+    @Test
+    fun `good loads are counted and a suspicion counts only the same loss in a row`(): Unit = withKit {
+        assertEquals(1L, sources.acceptGoodLoad(source.id, "\"v1\"", null))
+        assertEquals(2L, sources.acceptGoodLoad(source.id, "\"v2\"", null))
+        assertEquals(1, sources.suspect(source.id, "x"))
+        assertEquals(2, sources.suspect(source.id, "x"))
+        assertEquals(1, sources.suspect(source.id, "y"))
+        sources.acceptGoodLoad(source.id, null, null)
+        assertEquals(0, sources.sourceById(source.id)?.suspectCount)
     }
 
     @Test

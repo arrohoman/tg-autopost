@@ -1,3 +1,5 @@
+import socket
+
 import pytest
 import requests
 
@@ -33,7 +35,12 @@ def no_wait():
     return HostPacer(interval=0)
 
 
+def public(host, _port):
+    return [(2, 1, 6, "", ("93.184.215.14", 0))]
+
+
 def run(session, url="https://shop.example/list", hosts=("shop.example",), **kw):
+    kw.setdefault("resolve", public)
     return fetch(url, list(hosts), session=session, pacer=no_wait(), **kw)
 
 
@@ -106,6 +113,23 @@ def test_addresses_on_this_pc_or_in_a_network_are_never_read(host):
     with pytest.raises(FetchError) as caught:
         run(s, url=f"http://{host}/x", hosts=(host.strip("[]"),))
     assert caught.value.code == "not_listed" and s.calls == []
+
+
+@pytest.mark.parametrize("address", ["127.0.0.1", "10.1.2.3", "192.168.0.10", "169.254.169.254", "::1", "fd00::1"])
+def test_a_listed_name_that_points_at_a_private_address_is_never_read(address):
+    s = FakeSession(FakeResponse())
+    with pytest.raises(FetchError) as caught:
+        run(s, url="https://127.0.0.1.nip.example/x", hosts=("127.0.0.1.nip.example",), resolve=lambda h, p: [(2, 1, 6, "", (address, 0))])
+    assert caught.value.code == "not_listed" and s.calls == []
+
+
+def test_a_name_that_does_not_resolve_is_left_to_fail_as_a_load():
+    def nowhere(host, port):
+        raise socket.gaierror("no such name")
+
+    with pytest.raises(FetchError) as caught:
+        run(FakeSession(requests.ConnectionError("no such name")), resolve=nowhere)
+    assert caught.value.code == "load_failed"
 
 
 def test_a_redirect_to_a_listed_host_is_followed():

@@ -1,5 +1,6 @@
 package autopost.pipeline
 
+import autopost.core.data.CatalogProduct
 import autopost.core.data.CatalogSource
 import autopost.core.data.IngestResult
 import autopost.core.data.ProductRepository
@@ -7,6 +8,7 @@ import autopost.core.data.ProductSources
 import autopost.core.domain.CheckResult
 import autopost.core.domain.ProductState
 import autopost.core.domain.SourceKind
+import java.security.MessageDigest
 
 /** What one pass over one source did. [failed] is set when the source could not be read; no product was judged then. */
 data class CheckReport(
@@ -23,91 +25,110 @@ fun interface SourceCheck {
 }
 
 /**
- * Reads one website page or feed and tells every product in it what happened. Rules that matter:
- * a failed load never says "not found"; a page that parses to nothing counts as a failed load (a layout change must
- * not delist a whole catalog); a not-modified answer is applied as "nothing changed since last time".
+ * Reads one website page or feed and tells every product in it what happened. The rules:
+ *
+ * - A failed load never says "not found". A page that parses to nothing is a failed load.
+ * - A page that suddenly lacks most of its live products is suspicious (a changed layout or a block page): the products
+ *   still on it are taken in, the missing ones are not judged, and only after [MASS_LOSS_CONFIRMATIONS] checks in a row
+ *   showing the same loss is it accepted. So a real clear-out is accepted after a few hours, and nothing stays stuck.
+ * - A feed carries only its newest entries: a product that falls off it is not judged at all (it is never refreshed either,
+ *   so its last good load ages and the failed-check alert names it).
+ * - "Not modified" repeats the last accepted load: products in it are refreshed, products missing from it are still
+ *   missing, and on a feed products that had fallen off stay untouched.
  */
 class ProductChecker(private val repo: ProductRepository, private val sources: ProductSources, private val loader: SourceLoader) :
     SourceCheck {
     override suspend fun check(source: CatalogSource): CheckReport {
-        val report = when (val load = loader.load(source)) {
-            is SourceLoad.Items -> applyItems(source, load)
-            // "Nothing changed" repeats the last load: a product that was missing then is still missing now.
-            SourceLoad.NotModified -> applyToAll(source, CheckReport()) {
-                if (it.state == ProductState.DELISTED ||
-                    it.counters.notFoundLoads > 0
-                ) {
-                    CheckResult.NotFound
-                } else {
-                    CheckResult.Loaded(it.toListing())
-                }
-            }
-            SourceLoad.Gone -> gone(source)
-            is SourceLoad.Failed -> applyToAll(source, CheckReport(failed = load.reason)) { CheckResult.LoadFailed(load.reason) }
+        val current = sources.sourceById(source.id) ?: source
+        val report = when (val load = loader.load(current)) {
+            is SourceLoad.Items -> applyItems(current, load)
+            SourceLoad.NotModified -> notModified(current)
+            SourceLoad.Gone -> gone(current)
+            is SourceLoad.Failed -> failAll(current, load.reason)
         }
         sources.touchSourceRun(source.id)
         return report
     }
 
+    /** Products that are on sale as far as we know: not archived, not delisted, not already counted missing. */
+    private fun live(source: CatalogSource): List<CatalogProduct> =
+        repo.products(source.id).filter { it.state in LIVE_STATES && it.counters.notFoundLoads == 0 }
+
     private fun applyItems(source: CatalogSource, load: SourceLoad.Items): CheckReport {
-        if (load.items.isEmpty()) {
-            val reason = "no products were found on the page"
-            return applyToAll(source, CheckReport(failed = reason)) { CheckResult.LoadFailed(reason) }
-        }
-        val known = repo.products(source.id).filter { it.state != ProductState.ARCHIVED }
+        if (load.items.isEmpty()) return failAll(source, "no products were found on the page")
         val seen = load.items.map { it.externalId }.toSet()
-        // A page that suddenly lacks most of what it had is more likely a changed layout or a block page than a sold-out shop.
-        if (source.kind != SourceKind.FEED && known.size >= MASS_LOSS_MIN && known.count { it.externalId !in seen } * 2 > known.size) {
-            val reason = "most known products vanished from the page at once"
-            return applyToAll(source, CheckReport(failed = reason)) { CheckResult.LoadFailed(reason) }
+        if (source.kind != SourceKind.FEED) {
+            val live = live(source)
+            val missing = live.filter { it.externalId !in seen }
+            if (live.size >= MASS_LOSS_MIN && missing.size * 2 > live.size) {
+                val count = sources.suspect(source.id, signature(missing.map { it.externalId }))
+                if (count < MASS_LOSS_CONFIRMATIONS) return suspiciousLoss(source, load, missing, count)
+            }
         }
-        var report = CheckReport()
-        load.items.forEach { listing ->
-            report = when (repo.ingest(source.id, listing)) {
+        val loadNumber = sources.acceptGoodLoad(source.id, load.etag, load.lastModified)
+        var report = ingestAll(source, load, loadNumber)
+        if (source.kind != SourceKind.FEED) {
+            repo.products(source.id).filter { it.externalId !in seen && it.state != ProductState.ARCHIVED }.forEach {
+                repo.applyCheck(it.id, CheckResult.NotFound)
+                report = report.copy(notFound = report.notFound + 1)
+            }
+        }
+        return report
+    }
+
+    /** The products still on the page are real and are taken in; the missing ones are not judged yet. */
+    private fun suspiciousLoss(source: CatalogSource, load: SourceLoad.Items, missing: List<CatalogProduct>, count: Int): CheckReport {
+        val reason = "most known products vanished from the page at once (check $count of $MASS_LOSS_CONFIRMATIONS); not judging them yet"
+        val report = ingestAll(source, load, loadNumber = null)
+        missing.forEach { repo.applyCheck(it.id, CheckResult.LoadFailed(reason)) }
+        return report.copy(failed = reason)
+    }
+
+    private fun ingestAll(source: CatalogSource, load: SourceLoad.Items, loadNumber: Long?): CheckReport =
+        load.items.fold(CheckReport()) { report, listing ->
+            when (repo.ingest(source.id, listing, seenInLoad = loadNumber)) {
                 is IngestResult.Created -> report.copy(created = report.created + 1)
                 is IngestResult.Updated -> report.copy(updated = report.updated + 1)
                 is IngestResult.Duplicate -> report.copy(duplicates = report.duplicates + 1)
             }
         }
-        // A feed carries only its newest entries, so an older product falling off it says nothing about the product.
-        if (source.kind != SourceKind.FEED) {
-            known.filter { it.externalId !in seen }.forEach {
-                repo.applyCheck(it.id, CheckResult.NotFound)
-                report = report.copy(notFound = report.notFound + 1)
-            }
+
+    private fun notModified(source: CatalogSource): CheckReport = applyToAll(source, CheckReport()) {
+        val inLastLoad = source.goodLoads > 0 && it.seenInLoad == source.goodLoads
+        when {
+            inLastLoad -> CheckResult.Loaded(it.toListing())
+            source.kind == SourceKind.FEED -> null
+            else -> CheckResult.NotFound
         }
-        sources.saveValidators(source.id, load.etag, load.lastModified)
-        return report
     }
 
-    /** The source address itself is gone. For a page with many products that is more likely a moved page than all of them gone. */
+    /** The source address itself is gone. For a page with several live products that is more likely a moved page. */
     private fun gone(source: CatalogSource): CheckReport {
-        if (repo.products(source.id).count { it.state != ProductState.ARCHIVED } > 1) {
-            val reason = "the source page was not found (404); not judging its products"
-            return applyToAll(source, CheckReport(failed = reason)) { CheckResult.LoadFailed(reason) }
-        }
+        if (live(source).size > 1) return failAll(source, "the source page was not found (404); not judging its products")
         return applyToAll(source, CheckReport()) { CheckResult.NotFound }
     }
 
-    private fun applyToAll(
-        source: CatalogSource,
-        base: CheckReport,
-        result: (autopost.core.data.CatalogProduct) -> CheckResult,
-    ): CheckReport {
-        var report = base
-        repo.products(source.id).filter { it.state != ProductState.ARCHIVED }.forEach {
-            val applied = result(it)
-            repo.applyCheck(it.id, applied)
-            report = when (applied) {
-                CheckResult.NotFound -> report.copy(notFound = report.notFound + 1)
-                is CheckResult.Loaded -> report.copy(updated = report.updated + 1)
-                is CheckResult.LoadFailed -> report
+    private fun failAll(source: CatalogSource, reason: String): CheckReport =
+        applyToAll(source, CheckReport(failed = reason)) { CheckResult.LoadFailed(reason) }
+
+    /** Applies [result] to every product of the source that is not archived; a null result leaves that product untouched. */
+    private fun applyToAll(source: CatalogSource, base: CheckReport, result: (CatalogProduct) -> CheckResult?): CheckReport =
+        repo.products(source.id).filter { it.state != ProductState.ARCHIVED }.fold(base) { report, product ->
+            when (val applied = result(product)) {
+                null -> report
+                CheckResult.NotFound -> report.also { repo.applyCheck(product.id, applied) }.copy(notFound = report.notFound + 1)
+                is CheckResult.Loaded -> report.also { repo.applyCheck(product.id, applied) }.copy(updated = report.updated + 1)
+                is CheckResult.LoadFailed -> report.also { repo.applyCheck(product.id, applied) }
             }
         }
-        return report
-    }
 
-    private companion object {
+    companion object {
         const val MASS_LOSS_MIN = 3
+        const val MASS_LOSS_CONFIRMATIONS = 3
+        private val LIVE_STATES = setOf(ProductState.ACTIVE, ProductState.SOLD_OUT, ProductState.UNKNOWN)
+
+        internal fun signature(ids: Collection<String>): String =
+            MessageDigest.getInstance("SHA-256").digest(ids.sorted().joinToString("\n").toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
     }
 }

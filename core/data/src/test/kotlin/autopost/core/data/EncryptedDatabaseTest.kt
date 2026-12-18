@@ -32,6 +32,7 @@ class EncryptedDatabaseTest {
                     "account", "account_health_event", "account_pause", "app_lock", "audit_log", "channel_message", "community",
                     "community_membership", "community_pause", "community_preset", "contact", "permission", "permission_term", "product",
                     "product_history", "product_source", "removed_account", "rule", "rule_preset", "settings", "team_member",
+                    "telegram_wait",
                 ),
                 tables,
             )

@@ -217,13 +217,75 @@ class ProductCheckerTest {
     }
 
     @Test
-    fun `a page that loses most known products at once is a failed load, not a sold out shop`(): Unit = withKit {
+    fun `a page that loses most known products at once is held for 3 checks, still taking in what is on it`(): Unit = withKit {
         helper.answer = { _, _ -> okPage(item("a"), item("b", title = "B"), item("c", title = "C"), item("d", title = "D")) }
         run()
+        helper.answer = { _, _ -> okPage(item("a", price = 450L to "USD"), item("e", title = "E")) }
+        val first = run()
+        assertEquals("most known products vanished from the page at once (check 1 of 3); not judging them yet", first.failed)
+        // What is on the page is real: the new price and the new product are taken in.
+        assertEquals(Money(450, "USD"), db.repo.productFor(source.id, "a")?.price)
+        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "e")?.state)
+        assertEquals(1L, db.repo.productFor(source.id, "b")?.counters?.failedLoads?.toLong())
+        assertTrue(run().failed!!.contains("check 2 of 3"))
+        // The third check showing the same loss accepts it: the missing products are counted as not found from then on.
+        assertNull(run().failed)
+        assertEquals(1, db.repo.productFor(source.id, "b")?.counters?.notFoundLoads)
+        repeat(2) { run() }
+        assertEquals(ProductState.DELISTED, db.repo.productFor(source.id, "b")?.state)
+        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "a")?.state)
+    }
+
+    @Test
+    fun `products removed one at a time never wedge the source`(): Unit = withKit {
+        val ids = listOf("a", "b", "c", "d", "e")
+        fun page(left: List<String>) = okPage(*left.map { item(it, title = "Pack $it") }.toTypedArray())
+        helper.answer = { _, _ -> page(ids) }
+        run()
+        // Drop one product, wait for it to be delisted, drop the next: the delisted ones never count as "vanished".
+        for (n in 1..3) {
+            helper.answer = { _, _ -> page(ids.drop(n)) }
+            repeat(3) { assertNull(run().failed, "drop $n") }
+            assertEquals(ProductState.DELISTED, db.repo.productFor(source.id, ids[n - 1])?.state)
+        }
+        // New products and price changes still come in.
+        helper.answer =
+            { _, _ -> okPage(item("d", title = "Pack d", price = 300L to "USD"), item("e", title = "Pack e"), item("f", title = "Pack f")) }
+        assertNull(run().failed)
+        assertEquals(Money(300, "USD"), db.repo.productFor(source.id, "d")?.price)
+        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "f")?.state)
+    }
+
+    @Test
+    fun `on a feed, a not modified answer leaves products that fell off alone, so they age and are alerted`(): Unit = withKit {
+        val feed = db.website("https://shop.example/feed.xml", SourceKind.FEED)
+        helper.answer = { _, _ -> okPage(item("a"), item("z", title = "Z"), etag = "\"v1\"") }
+        checker.check(feed)
+        clock.advance(Duration.ofHours(2))
+        helper.answer = { _, _ -> okPage(item("a"), etag = "\"v2\"") }
+        checker.check(feed)
+        val zSeen = db.repo.productFor(feed.id, "z")!!.lastGoodLoadAt
+        helper.answer = { _, _ -> status("not_modified") }
+        repeat(12) {
+            clock.advance(Duration.ofHours(2))
+            checker.check(feed)
+        }
+        val z = db.repo.productFor(feed.id, "z")!!
+        assertEquals(zSeen, z.lastGoodLoadAt) // never refreshed by a 304
+        assertTrue(db.repo.productFor(feed.id, "a")!!.lastGoodLoadAt!! > zSeen!!)
+        assertTrue(z.id in db.repo.dueForFailedCheckAlert().map { it.id })
+    }
+
+    @Test
+    fun `a 404 on a single live product page delists it even if an old delisted product is there too`(): Unit = withKit {
+        helper.answer = { _, _ -> okPage(item("a"), item("b", title = "B")) }
+        run()
         helper.answer = { _, _ -> okPage(item("a")) }
-        repeat(10) { assertEquals("most known products vanished from the page at once", run().failed) }
-        assertTrue(db.repo.products(source.id).none { it.state == ProductState.DELISTED })
-        assertEquals(ProductState.UNKNOWN, db.repo.productFor(source.id, "b")?.state)
+        repeat(3) { run() }
+        assertEquals(ProductState.DELISTED, db.repo.productFor(source.id, "b")?.state)
+        helper.answer = { _, _ -> status("not_found") }
+        repeat(3) { run() }
+        assertEquals(ProductState.DELISTED, db.repo.productFor(source.id, "a")?.state)
     }
 
     @Test

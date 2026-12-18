@@ -153,6 +153,14 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
 - **Acceptance:** a price change adds a history row and never re-opens approval; a failed load never marks a product delisted; checks touch only listed sources.
 - **Tests:** product state machine tests; helper protocol tests (timeout, crash, restart); pytest for parsers with saved pages; hash tests.
 - **Built (2026-12-18, on Sonnet 5.5). Not ticked yet: it waits for the Opus 5.5 review against the guardrails.** The boxes below are ticked by that review, not by the build.
+  - **Second Opus review (of 79d7073): FAIL** (4 majors, minors). The sprint then moved to Opus 5.5, as CLAUDE.md says after a second failed review. Fixed in the next commit:
+    - The "most products vanished" rule could wedge a source for good (already delisted products counted as vanished). It now counts only live products, still takes in what is on the page, and accepts the same loss on the third check in a row, so a real clear-out goes through and nothing stays stuck.
+    - The "every post vanished" guard could stop a cleared channel from ever reading new posts. New posts are now always read; a new readable post proves access, so the deletions apply at once; otherwise the loss is accepted on the third check in a row. A one-post channel is covered too.
+    - Guardrail 14: a price no longer runs into the numbers after it ("$12.99, 500 coins" read as $1,299.50; "$12.99 2 left" as $12,992). A plain space is never a thousands separator; "$5.00 $5" is one price in both parsers.
+    - A product that fell off a feed was kept Active by later "not modified" answers. Each good load is now numbered and each product remembers the load it was last seen in: a 304 refreshes only products seen in the last load, so one that fell off a feed ages and is alerted.
+    - Minor: Telegram's wait is now kept per account (a channel listed during the wait waits too, and Sprint 11 and 12 can read it); a 404 counts only live products; the helper refuses a listed name that resolves to a private or local address.
+    - Left as it is (fail-safe): a job that runs over its time limit restarts the whole helper, so other jobs running then count as failed loads.
+    - Condition for Sprint 10: the planner never uses a product whose last good load is older than its source's last good load (on a feed this means it fell off the feed).
   - **First Opus review (of baf9c66): FAIL** (1 blocker, 6 majors, minors). Fixed in the next commit:
     - Blocker: a "not modified" answer brought removed or delisted products back to Active. It now repeats the last load: a product that was missing stays missing.
     - Guardrail 6: the never-read list is now matched after removing a trailing dot and capitals (`reddit.com.`), covers `fb.com`, `redd.it`, `fbcdn.net`, `twimg.com`, `threads.net` and the like, and refuses IP addresses, `localhost` and `.local` or `.internal` names, in both Kotlin and Python.

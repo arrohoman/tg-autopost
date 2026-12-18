@@ -62,20 +62,46 @@ class ProductSources(private val db: AutopostDatabase, private val clock: Clock,
         }
     }
 
-    /** Remembers the validators the server sent, so the next check can ask "has it changed?". */
-    fun saveValidators(sourceId: Long, etag: String?, lastModified: String?): Unit = DbLock.run {
-        q.setSourceValidators(etag, lastModified, clock.instant().toEpochMilli(), sourceId)
-    }
-
-    /** Telegram said wait: none of this account's channels is read before [until]. Never shortened by a later, shorter wait. */
-    fun blockAccountReads(accountId: Long, until: Instant): Unit = DbLock.run {
-        db.transaction {
-            val current = q.allSources().executeAsList().filter {
-                it.account_id == accountId
-            }.mapNotNull { it.blocked_until_ms }.maxOrNull()
-            if (current == null || until.toEpochMilli() > current) q.blockAccountReads(until.toEpochMilli(), accountId)
+    /**
+     * Accepts a good load: remembers the validators the server sent (so the next check can ask "has it changed?"),
+     * counts the load, and clears any suspicion. Returns the number of the load, for [ProductRepository.ingest].
+     */
+    fun acceptGoodLoad(sourceId: Long, etag: String?, lastModified: String?): Long = DbLock.run {
+        db.transactionWithResult {
+            val next = q.sourceById(sourceId).executeAsOne().good_loads + 1
+            q.goodLoad(etag, lastModified, next, sourceId)
+            next
         }
     }
+
+    /**
+     * Records one more check that shows the same suspicious loss ([signature] names what seems lost) and returns how many
+     * checks in a row have shown exactly that. A different loss starts the count again.
+     */
+    fun suspect(sourceId: Long, signature: String): Int = DbLock.run {
+        db.transactionWithResult {
+            val row = q.sourceById(sourceId).executeAsOne()
+            val count = if (row.suspect_signature == signature) row.suspect_count.toInt() + 1 else 1
+            q.setSuspicion(signature, count.toLong(), sourceId)
+            count
+        }
+    }
+
+    fun clearSuspicion(sourceId: Long): Unit = DbLock.run { q.setSuspicion(null, 0, sourceId) }
+
+    /**
+     * Telegram told this account to wait: nothing of this account's is read before [until] (guardrail 3). Kept per account,
+     * so a channel listed during the wait waits too, and later Telegram work (sending, joining) can see it. Never shortened.
+     */
+    fun blockAccountReads(accountId: Long, until: Instant): Unit = DbLock.run {
+        db.transaction {
+            val current = q.waitFor(accountId).executeAsOneOrNull()
+            if (current == null || until.toEpochMilli() > current) q.setWait(accountId, until.toEpochMilli())
+        }
+    }
+
+    /** The end of Telegram's wait for this account, or null if it was never told to wait. */
+    fun accountWaitUntil(accountId: Long): Instant? = DbLock.run { q.waitFor(accountId).executeAsOneOrNull()?.let(Instant::ofEpochMilli) }
 
     fun touchSourceRun(sourceId: Long): Unit = DbLock.run { q.touchSourceRun(clock.instant().toEpochMilli(), sourceId) }
 }

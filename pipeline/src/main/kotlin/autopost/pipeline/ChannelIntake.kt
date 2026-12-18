@@ -28,47 +28,82 @@ class ChannelIntake(
 ) : SourceCheck {
     override suspend fun check(source: CatalogSource): CheckReport {
         require(source.kind == SourceKind.CHANNEL) { "not a channel source" }
-        val chatId = source.location.toLongOrNull() ?: return CheckReport(failed = "the channel id is not a number")
-        // Telegram's wait is obeyed in full, for the whole account (guardrail 3): nothing is asked before it is over.
-        val blockedUntil = sources.sourceById(source.id)?.blockedUntil
-        if (blockedUntil != null && blockedUntil.isAfter(clock.instant())) {
-            return CheckReport(failed = "Telegram asked this account to wait until $blockedUntil")
+        val chatId = source.location.toLongOrNull()
+        val refusal = if (chatId == null) "the channel id is not a number" else waitingFor(source)
+        return if (chatId == null || refusal != null) CheckReport(failed = refusal) else read(source, chatId)
+    }
+
+    /** Telegram's wait is obeyed in full, for the whole account (guardrail 3): nothing is asked before it is over. */
+    private fun waitingFor(source: CatalogSource): String? {
+        val until = source.accountId?.let(sources::accountWaitUntil) ?: return null
+        return if (until.isAfter(clock.instant())) "Telegram asked this account to wait until $until" else null
+    }
+
+    private suspend fun read(source: CatalogSource, chatId: Long): CheckReport {
+        val live = posts.live(source.id)
+        val known = when (val answer = lookUp(chatId, live)) {
+            is Outcome.Err -> return failed(source, answer.error, CheckReport())
+            is Outcome.Ok -> answer.value
         }
-        val rechecked = recheckKnown(source, chatId)
-        if (rechecked.failed != null) return rechecked
-        val report = readNew(source, chatId, rechecked)
+        // Edits first: a post that is still there is a check with its current words.
+        var report = live.fold(CheckReport()) { so, tracked -> known[tracked.messageId]?.let { take(source, it, so) } ?: so }
+        val fresh = when (val answer = reader.newerThan(chatId, posts.lastMessageId(source.id), PAGE)) {
+            is Outcome.Err -> return failed(source, answer.error, report)
+            is Outcome.Ok -> answer.value
+        }
+        report = fresh.fold(report) { so, message -> take(source, message, so) }
+        report =
+            applyDeletions(
+                source,
+                live.filter { known[it.messageId] == null },
+                everyPostGone =
+                live.isNotEmpty() && known.values.all { it == null },
+                freshPosts = fresh.size,
+                report,
+            )
         if (report.failed == null) sources.touchSourceRun(source.id)
         return report
     }
 
-    /** Posts we already know: an edit is a check with the new words, a missing one was deleted. */
-    private suspend fun recheckKnown(source: CatalogSource, chatId: Long): CheckReport {
-        var report = CheckReport()
-        for (chunk in posts.live(source.id).chunked(LOOKUP_CHUNK)) {
-            val found = when (val answer = reader.lookup(chatId, chunk.map { it.messageId })) {
-                is Outcome.Err -> return failed(source, answer.error, report)
-                is Outcome.Ok -> answer.value
+    private suspend fun lookUp(chatId: Long, live: List<TrackedMessage>): Outcome<Map<Long, ChannelMessage?>, ChannelReadError> {
+        val found = mutableMapOf<Long, ChannelMessage?>()
+        for (chunk in live.chunked(LOOKUP_CHUNK)) {
+            when (val answer = reader.lookup(chatId, chunk.map { it.messageId })) {
+                is Outcome.Err -> return answer
+                is Outcome.Ok -> found += answer.value
             }
-            // If every known post seems to be gone at once, access to the channel was probably lost: archive nothing.
-            if (chunk.size > 1 && chunk.all { found[it.messageId] == null }) {
-                return report.copy(failed = "every known post vanished at once; nothing was archived")
-            }
-            report = chunk.fold(report) { so, tracked -> applyKnown(source, tracked, found[tracked.messageId], so) }
         }
-        return report
+        return Outcome.Ok(found)
     }
 
-    private fun applyKnown(source: CatalogSource, tracked: TrackedMessage, message: ChannelMessage?, report: CheckReport): CheckReport {
-        if (message != null) return take(source, message, report)
-        posts.deleted(source.id, tracked.messageId)
-        return report.copy(notFound = report.notFound + 1)
-    }
-
-    private suspend fun readNew(source: CatalogSource, chatId: Long, so: CheckReport): CheckReport =
-        when (val fresh = reader.newerThan(chatId, posts.lastMessageId(source.id), PAGE)) {
-            is Outcome.Err -> failed(source, fresh.error, so)
-            is Outcome.Ok -> fresh.value.fold(so) { report, message -> take(source, message, report) }
+    /**
+     * Archives the products of deleted posts. When every known post seems gone at once, access to the channel may have
+     * been lost instead: then the deletions are applied only if new posts can be read (access proven), or after
+     * [VANISH_CONFIRMATIONS] checks in a row show the same thing. New posts are read either way, so nothing gets stuck.
+     */
+    private fun applyDeletions(
+        source: CatalogSource,
+        vanished: List<TrackedMessage>,
+        everyPostGone: Boolean,
+        freshPosts: Int,
+        report: CheckReport,
+    ): CheckReport {
+        if (vanished.isEmpty()) {
+            sources.clearSuspicion(source.id)
+            return report
         }
+        if (everyPostGone && freshPosts == 0) {
+            val count = sources.suspect(source.id, ProductChecker.signature(vanished.map { it.messageId.toString() }))
+            if (count < VANISH_CONFIRMATIONS) {
+                return report.copy(
+                    failed = "every known post vanished at once (check $count of $VANISH_CONFIRMATIONS); nothing archived yet",
+                )
+            }
+        }
+        vanished.forEach { posts.deleted(source.id, it.messageId) }
+        sources.clearSuspicion(source.id)
+        return report.copy(notFound = report.notFound + vanished.size)
+    }
 
     private fun take(source: CatalogSource, message: ChannelMessage, report: CheckReport): CheckReport {
         val hash = sha256(message.text.trim())
@@ -124,5 +159,6 @@ class ChannelIntake(
     private companion object {
         const val LOOKUP_CHUNK = 100
         const val PAGE = 200
+        const val VANISH_CONFIRMATIONS = 3
     }
 }

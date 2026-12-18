@@ -17,7 +17,7 @@ class PriceTextTest {
             "৳ 450" to Money(45000, "BDT"),
             "1,299 USD" to Money(129900, "USD"),
             "0.29 GBP" to Money(29, "GBP"),
-            "1 299,50 EUR" to Money(129950, "EUR"),
+            "1\u00a0299,50 EUR" to Money(129950, "EUR"),
         ).forEach { (text, expected) -> assertEquals(expected, PriceText.parse(text), text) }
     }
 
@@ -41,6 +41,18 @@ class PriceTextTest {
         assertEquals(Money(99, "USD"), PriceText.parse("PUBG 60 UC for 0.99 USD"))
         assertEquals(Money(350, "EUR"), PriceText.parse("Top up 500 coins, only €3,50!"))
         assertEquals(Money(499, "USD"), PriceText.parse("\$4.99 (was \$4.99)"))
+    }
+
+    @Test
+    fun `a price never runs into the numbers after it`() {
+        // The second Opus review found these read as $1,299.50, $499.10, $12,992.00 and $5.00.
+        assertEquals(Money(1299, "USD"), PriceText.parse("\$12.99, 500 coins"))
+        assertEquals(Money(499, "USD"), PriceText.parse("\$4.99, 100 bonus"))
+        assertEquals(Money(1299, "USD"), PriceText.parse("\$12.99 2 left"))
+        assertEquals(Money(499, "USD"), PriceText.parse("USD 4.99 500"))
+        assertEquals(Money(500, "USD"), PriceText.parse("\$5.00 \$5"))
+        assertEquals(Money(500, "USD"), PriceText.parse("\$5 100 bonus"))
+        assertNull(PriceText.parse("1,2345 USD"))
     }
 
     @Test

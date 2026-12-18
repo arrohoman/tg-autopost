@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import socket
 import threading
 import time
 from dataclasses import dataclass
@@ -71,7 +72,24 @@ def host_of(url: str) -> str:
     return (urlsplit(url).hostname or "").lower()
 
 
-def _check_url(url: str, allowed_hosts: set[str]) -> str:
+Resolver = Callable[..., list]
+
+
+def _resolves_to_private(host: str, resolve: Resolver) -> bool:
+    """True when the name points at this PC or a private network (e.g. "127.0.0.1.nip.io"). A name that does not resolve
+    is left to the request itself, which then fails as an ordinary failed load."""
+    try:
+        infos = resolve(host, None)
+    except OSError:
+        return False
+    for info in infos:
+        address = ipaddress.ip_address(str(info[4][0]).split("%")[0])
+        if not address.is_global:
+            return True
+    return False
+
+
+def _check_url(url: str, allowed_hosts: set[str], resolve: Resolver = socket.getaddrinfo) -> str:
     parts = urlsplit(url)
     # A trailing dot ("reddit.com.") names the same host, so it is removed before any comparison.
     host = (parts.hostname or "").lower().rstrip(".")
@@ -83,6 +101,8 @@ def _check_url(url: str, allowed_hosts: set[str]) -> str:
         raise FetchError("never_fetch", f"{host} is never read by script")
     if host not in allowed_hosts:
         raise FetchError("not_listed", f"{host} is not a listed source")
+    if _resolves_to_private(host, resolve):
+        raise FetchError("not_listed", f"{host} points at this PC or a private network")
     return host
 
 
@@ -95,6 +115,7 @@ def fetch(
     timeout_s: float = 20.0,
     session: Any = None,
     pacer: HostPacer | None = None,
+    resolve: Resolver = socket.getaddrinfo,
 ) -> Fetched:
     """Loads `url` if its host (and the host of every redirect) is listed. 404 and 410 are "not_found"; every other
     problem raises FetchError("load_failed"), which never means the product is gone."""
@@ -108,7 +129,7 @@ def fetch(
         headers["If-Modified-Since"] = last_modified
     current = url
     for _ in range(MAX_REDIRECTS + 1):
-        host = _check_url(current, allowed)
+        host = _check_url(current, allowed, resolve)
         pacer.wait(host)
         try:
             response = session.get(current, headers=headers, timeout=(min(5.0, timeout_s), timeout_s), allow_redirects=False, stream=True)
@@ -162,4 +183,3 @@ def _new_session() -> requests.Session:
     return session
 
 
-Sleeper = Callable[[float], None]

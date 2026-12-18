@@ -30,7 +30,7 @@ def parse_only(args: dict[str, Any]) -> dict[str, Any]:
     return {"items": _parse(args["kind"], args["body"], args.get("url", ""), args.get("profile"))}
 
 
-def make_check_source(pacer: HostPacer | None = None, session: Any = None) -> Handler:
+def make_check_source(pacer: HostPacer | None = None, session: Any = None, resolve: Any = None) -> Handler:
     shared_pacer = pacer or HostPacer()
 
     def check_source(args: dict[str, Any]) -> dict[str, Any]:
@@ -44,6 +44,7 @@ def make_check_source(pacer: HostPacer | None = None, session: Any = None) -> Ha
                 timeout_s=float(args.get("timeout_s", 20)),
                 session=session,
                 pacer=shared_pacer,
+                **({"resolve": resolve} if resolve else {}),
             )
         except FetchError as error:
             raise JobError(error.code, error.message) from error

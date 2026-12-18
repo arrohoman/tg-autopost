@@ -16,7 +16,10 @@ CODES = frozenset(
     "USD EUR GBP INR BDT PKR AUD CAD NZD CHF SEK NOK DKK PLN CZK HUF RON TRY AED SAR EGP ZAR NGN KES GHS BRL MXN ARS CLP COP PEN"
     " SGD MYR THB PHP IDR CNY HKD TWD RUB UAH ILS QAR".split(),
 )
-_NUMBER = r"\d[\d.,\u00a0\u202f ]*\d|\d"
+# A number: digits with an optional decimal part, or thousands groups of exactly three digits. A plain space is never a
+# thousands separator (only the no-break spaces are), and a number never runs into more digits, so "$12.99, 500 coins"
+# and "$12.99 2 left" read as 12.99.
+_NUMBER = r"(?<![\d.,])(?:\d{1,3}(?:[.,\u00a0\u202f]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?![\d]|[.,]\d)"
 _SYMBOL = "|".join(re.escape(s) for s in SYMBOLS)
 _CODE = "|".join(sorted(CODES))
 # A sign is not a symbol when a letter sits in front of it ("C$" is Canadian dollars, not US).
@@ -58,7 +61,7 @@ def _minor(amount: Decimal | None) -> int:
 
 
 def _amount(raw: str) -> Decimal | None:
-    cleaned = re.sub(r"[\u00a0\u202f ]", "", raw)
+    cleaned = re.sub(r"[\u00a0\u202f]", "", raw)
     dots, commas = cleaned.count("."), cleaned.count(",")
     if dots and commas:
         decimal_sep = "." if cleaned.rfind(".") > cleaned.rfind(",") else ","

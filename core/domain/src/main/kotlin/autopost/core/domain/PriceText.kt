@@ -18,7 +18,12 @@ object PriceText {
         "USD EUR GBP INR BDT PKR AUD CAD NZD CHF SEK NOK DKK PLN CZK HUF RON TRY AED SAR EGP ZAR NGN KES GHS BRL MXN ARS CLP COP PEN " +
             "SGD MYR THB PHP IDR CNY HKD TWD RUB UAH ILS QAR"
         ).split(" ").toSet()
-    private const val NUMBER = """\d[\d.,\u00a0\u202f ]*\d|\d"""
+
+    // A number: digits with an optional decimal part, or thousands groups of exactly three digits. A plain space is never a
+    // thousands separator (only the no-break spaces are), and a number never runs into more digits, so "$12.99, 500 coins"
+    // and "$12.99 2 left" read as 12.99.
+    private const val NUMBER =
+        """(?<![\d.,])(?:\d{1,3}(?:[.,\u00a0\u202f]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)(?![\d]|[.,]\d)"""
     private val symbolPart = symbols.keys.joinToString("|") { Regex.escape(it) }
     private val codePart = codes.sorted().joinToString("|")
 
@@ -26,7 +31,7 @@ object PriceText {
     private val before = Regex("""(?<![A-Za-z])(?:(?<sym>$symbolPart)|\b(?<code>$codePart)\b)\s?(?<num>$NUMBER)""")
     private val after = Regex("""(?<num>$NUMBER)\s?(?:(?<sym>$symbolPart)|\b(?<code>$codePart)\b)""")
     private val bare = Regex(NUMBER)
-    private val spaces = Regex("""[\u00a0\u202f ]""")
+    private val spaces = Regex("""[\u00a0\u202f]""")
     private const val MINOR_PER_UNIT = 100
     private const val THOUSANDS_DIGITS = 3
 
@@ -34,7 +39,8 @@ object PriceText {
     fun parse(text: String, defaultCurrency: String? = null): Money? {
         val prices = (before.findAll(text) + after.findAll(text)).mapNotNull { m ->
             val currency = m.groups["sym"]?.value?.let { symbols[it] } ?: m.groups["code"]?.value
-            m.groups["num"]?.value?.let(::amount)?.let { it to currency }
+            // Compared without trailing zeros, so "$5.00" and "$5" are the same price (as in Python).
+            m.groups["num"]?.value?.let(::amount)?.stripTrailingZeros()?.let { it to currency }
         }.toSet()
         return when {
             prices.size == 1 -> prices.single().let { (amount, currency) -> money(amount, currency) }
