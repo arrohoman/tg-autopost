@@ -56,7 +56,7 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
   - [x] CI workflow for Linux (build, lint, tests, pytest) and Windows (build, tests, dev-profile MSI artifact)
   - [x] Dev profile with dry run forced on (`BuildProfile`, `DryRunPolicy` in `core/domain`); only `-Pautopost.release=true` makes a release build
   - [x] Tests: single-instance lock (same JVM and a second process), dry-run policy, app folders; lint gate checked by hand (build fails on a `!!` and on ktlint errors)
-  - [ ] `./gradlew build` green **in CI**: the workflow is written but has not run yet, because this folder is not a git repository with a GitHub remote. Locally `./gradlew build` and `packageMsi` pass on Windows 11.
+  - [x] `./gradlew build` green in CI: run 50217615534 on commit f2b825f passed on Linux, Windows (with the dev-profile MSI artifact) and the Python helper job
 
 ### Sprint 1: Database, secrets, logging
 - **Goal:** encrypted storage and safe logs that every later sprint uses.
