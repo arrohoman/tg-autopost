@@ -1,0 +1,61 @@
+-- Template versions and the images drawn from them (Sprint 6). Files used by a sent post are kept; others go after 30 days.
+CREATE TABLE template (
+    template_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    layout TEXT NOT NULL,
+    layout_hash TEXT NOT NULL,
+    draws TEXT NOT NULL,
+    shows_price INTEGER NOT NULL CHECK (shows_price IN (0, 1)),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (template_id, version)
+);
+
+CREATE TRIGGER template_no_update BEFORE UPDATE ON template
+BEGIN
+    SELECT RAISE(ABORT, 'a template version is never edited; save a new version instead');
+END;
+
+CREATE TABLE image (
+    image_key TEXT NOT NULL PRIMARY KEY,
+    product_id INTEGER NOT NULL REFERENCES product(id),
+    template_id TEXT NOT NULL,
+    template_version INTEGER NOT NULL,
+    language TEXT NOT NULL,
+    data_hash TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    file_sha256 TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    last_used_ms INTEGER NOT NULL,
+    kept INTEGER NOT NULL DEFAULT 0 CHECK (kept IN (0, 1)),
+    FOREIGN KEY (template_id, template_version) REFERENCES template(template_id, version)
+);
+
+CREATE INDEX image_last_used ON image(kept, last_used_ms);
+
+latestTemplate:
+SELECT * FROM template WHERE template_id = ? ORDER BY version DESC LIMIT 1;
+
+templateVersion:
+SELECT * FROM template WHERE template_id = ? AND version = ?;
+
+insertTemplate:
+INSERT INTO template (template_id, version, layout, layout_hash, draws, shows_price, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+imageByKey:
+SELECT * FROM image WHERE image_key = ?;
+
+insertImage:
+INSERT INTO image (image_key, product_id, template_id, template_version, language, data_hash, file_name, file_sha256, created_at_ms, last_used_ms)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+touchImage:
+UPDATE image SET last_used_ms = ? WHERE image_key = ?;
+
+keepImage:
+UPDATE image SET kept = 1 WHERE image_key = ?;
+
+staleImages:
+SELECT * FROM image WHERE kept = 0 AND last_used_ms < ? ORDER BY last_used_ms;
+
+forgetImage:
+DELETE FROM image WHERE image_key = ? AND kept = 0;

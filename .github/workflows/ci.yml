@@ -33,7 +33,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install ./helper-python
+      - run: python -m pip install -e ./helper-python
+      # Fonts for the image tests, each checked by SHA-256 (FriBiDi is only fetched on Windows).
+      - run: python helper-python/scripts/fetch_assets.py
       # `build` runs compile, tests, detekt, detektMain and ktlintCheck. Any lint finding fails the job.
       - name: Gradle build
         shell: bash
@@ -68,6 +70,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -e ".[test]"
+      - run: python scripts/fetch_assets.py
       - run: python -m pytest
 
   windows:
@@ -84,7 +87,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install ./helper-python
+      # zstandard unpacks the FriBiDi package on Python 3.12 (3.14 has it built in); build time only.
+      - run: python -m pip install -e ./helper-python zstandard==0.26.0
+      - run: python helper-python/scripts/fetch_assets.py
       - name: Gradle build
         shell: bash
         run: |

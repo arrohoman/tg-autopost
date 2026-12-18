@@ -45,3 +45,19 @@ def test_an_unreadable_feed_is_a_failed_load():
 def test_parse_job_needs_no_network():
     result = parse_only({"kind": "html", "body": (PAGES / "product_meta.html").read_text(), "url": "https://shop.example/s"})
     assert result["items"][0]["price_minor"] == 999
+
+
+def test_render_and_template_info_jobs(tmp_path):
+    from autopost_helper.jobs import render_image, template_info
+
+    template = {"id": "t", "version": 1, "size": [400, 200], "background": "#000000",
+                "boxes": [{"text": "{title} {price}", "x": 10, "y": 10, "width": 380, "height": 180}]}
+    info = template_info({"template": template})
+    assert info == {"placeholders": ["price", "title"], "text_layout": True}
+    result = render_image({"template": template, "language": "ar", "values": {"title": "عملات", "price": "$1"},
+                           "out_dir": str(tmp_path), "name": "00112233445566778899aabbccddeeff.png"})
+    assert Path(result["path"]).exists() and len(result["sha256"]) == 64
+    with pytest.raises(JobError) as caught:
+        render_image({"template": template, "language": "xx", "values": {"title": "a", "price": "b"},
+                      "out_dir": str(tmp_path), "name": "00112233445566778899aabbccddeeff.png"})
+    assert caught.value.code == "bad_request"

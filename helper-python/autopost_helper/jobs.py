@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import platform
+from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .fetch import FetchError, Fetched, HostPacer, fetch
 from .parsers import ParseError, parse_feed, parse_html
 from .protocol import Handler, JobError
+
+
+def _render_module():
+    # Imported on first use: it sets up FriBiDi before Pillow's layout module loads, and checks need no Pillow at all.
+    from . import render
+
+    return render
 
 
 def ping(_args: dict[str, Any]) -> dict[str, Any]:
@@ -62,5 +70,33 @@ def make_check_source(pacer: HostPacer | None = None, session: Any = None, resol
     return check_source
 
 
+def render_image(args: dict[str, Any]) -> dict[str, Any]:
+    """Draws one image: args "template" (the JSON object), "language", "values", "out_dir", "name" (the image key + .png),
+    and "templates_dir" for a background photo. The app decides the key and whether a file can be reused."""
+    render = _render_module()
+    templates_dir = Path(args["templates_dir"]) if args.get("templates_dir") else None
+    try:
+        return render.render(args["template"], args["language"], dict(args["values"]), Path(args["out_dir"]), args["name"], templates_dir)
+    except render.RenderError as error:
+        raise JobError(error.code, error.message) from error
+
+
+def template_info(args: dict[str, Any]) -> dict[str, Any]:
+    """The values a template draws (so the app knows whether it shows the price) and whether text layout works here."""
+    render = _render_module()
+    return {"placeholders": sorted(render.placeholders(args["template"])), "text_layout": render.has_text_layout()}
+
+
+def strip_metadata(args: dict[str, Any]) -> dict[str, Any]:
+    return _render_module().strip_metadata(Path(args["source"]), Path(args["target"]))
+
+
 def default_handlers() -> dict[str, Handler]:
-    return {"ping": ping, "parse": parse_only, "check_source": make_check_source()}
+    return {
+        "ping": ping,
+        "parse": parse_only,
+        "check_source": make_check_source(),
+        "render_image": render_image,
+        "template_info": template_info,
+        "strip_metadata": strip_metadata,
+    }

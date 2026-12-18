@@ -61,4 +61,24 @@ class RealHelperTest {
         val load = SourceLoader(helper, Duration.ofSeconds(5)).load(source)
         assertIs<SourceLoad.Failed>(load)
     }
+
+    @Test
+    fun `the real helper draws an Arabic image with joined letters`(): Unit = withRealHelper { helper ->
+        val out = kotlin.io.path.createTempDirectory("autopost-render")
+        val template = kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"size":[400,200],"background":"#000000","boxes":[{"text":"{title}","x":10,"y":10,"width":380,"height":180}]}""",
+        )
+        val args = buildJsonObject {
+            put("template", template)
+            put("language", "ar")
+            put("values", buildJsonObject { put("title", "عملات اللعبة") })
+            put("out_dir", out.toString())
+            put("name", "0123456789abcdef.png")
+        }
+        val reply = helper.call("render_image", args, Duration.ofSeconds(60))
+        val result = (reply as Outcome.Ok).value
+        assertEquals(64, result["sha256"]?.jsonPrimitive?.content?.length)
+        assertIs<Outcome.Ok<*>>(reply)
+        kotlin.test.assertTrue(out.resolve("0123456789abcdef.png").toFile().length() > 0)
+    }
 }

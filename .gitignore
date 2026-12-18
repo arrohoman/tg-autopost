@@ -16,3 +16,6 @@ tdlib-db/
 .venv/
 *.egg-info/
 build.log
+
+# Fetched by helper-python/scripts/fetch_assets.py (checked by SHA-256), never committed
+helper-python/autopost_helper/assets/

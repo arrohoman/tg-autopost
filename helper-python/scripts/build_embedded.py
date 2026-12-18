@@ -60,12 +60,20 @@ def build(out: Path) -> Path:
         ],
         check=True,
     )
+    # Fonts and FriBiDi, each checked by SHA-256, travel inside the package (autopost_helper/assets).
+    sys.path.insert(0, str(HERE))
+    import fetch_assets
+
+    fetch_assets.fetch(include_fribidi=True)
     shutil.copytree(ROOT / "autopost_helper", site_packages / "autopost_helper", ignore=shutil.ignore_patterns("__pycache__"))
     return python_dir / "python.exe"
 
 
 def smoke_test(python: Path) -> None:
     subprocess.run([str(python), "-c", "import requests, bs4, lxml.etree, feedparser, autopost_helper"], check=True)
+    # Complex-script layout must work in the shipped runtime, not only on a developer's PC.
+    check = "from autopost_helper import render; assert render.has_text_layout(), 'no libraqm/FriBiDi'"
+    subprocess.run([str(python), "-c", check], check=True)
     ask = json.dumps({"id": "1", "job": "ping"}) + "\n" + json.dumps({"id": "2", "job": "shutdown"}) + "\n"
     done = subprocess.run([str(python), "-m", "autopost_helper"], input=ask, capture_output=True, text=True, check=True, timeout=60)
     reply = json.loads(done.stdout.splitlines()[0])

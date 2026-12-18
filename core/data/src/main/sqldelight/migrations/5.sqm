@@ -1,0 +1,33 @@
+-- v5 -> v6: template versions and rendered images (Sprint 6).
+CREATE TABLE template (
+    template_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    layout TEXT NOT NULL,
+    layout_hash TEXT NOT NULL,
+    draws TEXT NOT NULL,
+    shows_price INTEGER NOT NULL CHECK (shows_price IN (0, 1)),
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (template_id, version)
+);
+
+CREATE TRIGGER template_no_update BEFORE UPDATE ON template
+BEGIN
+    SELECT RAISE(ABORT, 'a template version is never edited; save a new version instead');
+END;
+
+CREATE TABLE image (
+    image_key TEXT NOT NULL PRIMARY KEY,
+    product_id INTEGER NOT NULL REFERENCES product(id),
+    template_id TEXT NOT NULL,
+    template_version INTEGER NOT NULL,
+    language TEXT NOT NULL,
+    data_hash TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    file_sha256 TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    last_used_ms INTEGER NOT NULL,
+    kept INTEGER NOT NULL DEFAULT 0 CHECK (kept IN (0, 1)),
+    FOREIGN KEY (template_id, template_version) REFERENCES template(template_id, version)
+);
+
+CREATE INDEX image_last_used ON image(kept, last_used_ms);

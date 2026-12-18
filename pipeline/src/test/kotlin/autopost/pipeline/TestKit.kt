@@ -6,6 +6,7 @@ import autopost.core.data.CatalogSource
 import autopost.core.data.ChannelPosts
 import autopost.core.data.DatabaseFiles
 import autopost.core.data.EncryptedDatabase
+import autopost.core.data.ImageRepository
 import autopost.core.data.OpenDatabase
 import autopost.core.data.ProductRepository
 import autopost.core.data.ProductSources
@@ -31,6 +32,7 @@ class Db(val open: OpenDatabase, val clock: Clock) : AutoCloseable {
     val repo = ProductRepository(open.database, clock, audit)
     val sources = ProductSources(open.database, clock, audit)
     val posts = ChannelPosts(open.database, repo)
+    val images = ImageRepository(open.database, clock, audit)
     val accounts = AccountRepository(open.database, clock, audit)
 
     fun website(
