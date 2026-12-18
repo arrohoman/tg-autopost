@@ -33,8 +33,11 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /** The cases the Opus review of Sprint 3 found: what must never be deleted, never come back, never reset. */
-/** Long enough for the scripted client to settle on a busy CI machine; the tests that succeed use it. */
-private const val SETTLE_MS = 3_000L
+/**
+ * A ceiling, not a pause: the tests that succeed return as soon as the scripted client settles. It is generous because the
+ * Windows CI machine sometimes takes more than 3 seconds under load.
+ */
+private const val SETTLE_MS = 20_000L
 
 /** For the tests that expect the logout to time out. */
 private const val SHORT_WAIT_MS = 600L
