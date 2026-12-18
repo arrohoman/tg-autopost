@@ -28,6 +28,7 @@ Product name: not decided. It must not contain "Telegram" unless "Unofficial" co
 | Scheduling | Coroutine scheduler over the saved queue, ticks every minute |
 | Packaging | Compose `packageMsi`, built on Windows, signed; fixed upgrade code |
 | Fonts | Noto families covering all 10 launch languages |
+| Assistant agent (Phase 7) | Hermes Agent (Nous Research, MIT), installed by the owner, two locked profiles (`autopost-learner`, `autopost-operator`), API server on 127.0.0.1 only, model through Ollama or the owner's cloud key |
 
 ## Repository layout
 
@@ -49,6 +50,9 @@ autopost/
   browser/              JCEF assisted posting, profiles, Log this post
   platforms/facebook/   Pages API client (v1.1)
   helper-python/        autopost_helper package, JSON-lines protocol, tests
+  hermes/               Hermes client, config lockdown and checks, chat, orders, jobs, areas, audit, kill switch, business skills data
+  hermes-bridge/        Stdio MCP server Hermes runs; talks to the app over a per-user named pipe; read, propose and chat tools only
+  business/             Orders, costs, tracked links, coupons, KPIs, campaigns, offers, experiments, inquiry routing, scans (Phase 8)
   native/tdlib/         Pinned TDLib version, Windows build script and smoke test (built by .github/workflows/tdlib.yml)
   installer/            MSI settings, signing script, third-party notices, EULA, privacy notice
   testing/              Fakes (FakeTdClient, FakeBotApi, FakeClock, FakeHelper), fixtures, load-test data
@@ -105,6 +109,22 @@ These rules come from Telegram's API Terms, Terms of Service and spam rules, and
 
 If you are unsure whether a change touches a guardrail, assume it does and ask.
 
+## Hermes rules (Phases 7 and 8)
+
+These add to the guardrails above and change none of them.
+
+1. **Locked toolsets.** Hermes runs with only its chat, the app's `hermes-bridge` MCP server and the skills and memory toolsets it needs. Terminal, file, browser, computer use, web, search, code execution, cron, delegation and every messaging platform stay off. The app checks the config fingerprint and `/v1/toolsets` before every session and refuses to connect if anything extra is on.
+2. **No send tool.** The bridge never registers a tool that sends, joins, searches Telegram, opens the browser, reads Inbox text, changes accounts, permission records, Rules tabs, Settings or the team, or switches anything live. A static test fails the build if one appears.
+3. **No Telegram data in skills or memory.** The Learner sees decision records only, never Telegram messages or member data. The Operator's skill and memory writes are staged and discarded (guardrail 10).
+4. **Words need a person.** Hermes may write drafts but never approve its own words. In Approve mode it may approve only ready posts whose words and template a person already approved (guardrail 8).
+5. **Owner-only areas.** Only the owner hands Hermes an area, one at a time, and Approve unlocks only after the shadow threshold in PLAN.md. Reversals, low agreement or any warning drop the area back to Shadow.
+6. **Kill switch.** Stop is always one press in the app and `/stophermes` on the bot; anyone who can approve can stop, only the owner can resume. Stopping returns unsent Hermes-approved posts to a person.
+7. **Honesty.** No fake reviews, testimonials, followers, views or reactions; no fake urgency or scarcity; a "was" price is the lowest real price in the previous 30 days.
+8. **No chatting with people.** Hermes never writes to buyers, admins or groups, and never sees inquiry text. Replies are typed by a person.
+9. **Money needs the owner.** Price changes, offers, ad spend, campaigns, tests and new scan sources are proposals until the owner (or a member he allows) says yes.
+10. **Allowed sources only.** Competitor scans run through the Python helper on owner-listed public pages, respecting robots.txt and site terms, at most daily, never Quora or sign-in pages. Scraped text reaches Hermes marked as untrusted data.
+11. **Everything audited.** Every Hermes action is in the append-only audit log with agent, area, mode, trigger, inputs, outcome, reason, model, Hermes version and skills fingerprint.
+
 ## Definition of done for any task
 
 - Code, tests and docs in the same PR; `./gradlew build` and detekt/ktlint pass.
@@ -112,6 +132,7 @@ If you are unsure whether a change touches a guardrail, assume it does and ask.
 - Nothing in the Guardrails section was changed or bypassed; the PR description says which guardrails the change touches and how tests cover them.
 - No secret, phone number or token in code, fixtures, logs or screenshots.
 - PLAN.md updated.
+- For Hermes or business work: nothing in the Hermes rules was changed or bypassed, and the toolset and bridge tests pass.
 
 ## Model per sprint
 
