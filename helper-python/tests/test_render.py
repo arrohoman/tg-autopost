@@ -128,17 +128,72 @@ def photo_with_metadata(path):
     image.save(path, "JPEG", exif=exif.tobytes(), comment=b"private note")
 
 
-def test_a_background_photo_brings_no_metadata_and_must_be_in_the_templates_folder(tmp_path):
+def sha(path):
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_a_background_photo_brings_no_metadata_and_must_match_the_saved_template(tmp_path):
     folder = tmp_path / "templates"
     folder.mkdir()
     photo_with_metadata(folder / "bg.jpg")
-    with_photo = {**TEMPLATE, "background": {"image": "bg.jpg"}}
+    with_photo = {**TEMPLATE, "background": {"image": "bg.jpg", "sha256": sha(folder / "bg.jpg")}}
     out = render.render(with_photo, "en", {"title": "x", "price": "$1"}, tmp_path / "out", NAME, templates_dir=folder)
     with Image.open(out["path"]) as image:
-        assert not image.getexif() and "exif" not in image.info and "comment" not in image.info
-    outside = {**TEMPLATE, "background": {"image": "../escape.jpg"}}
-    with pytest.raises(render.RenderError):
-        render.render(outside, "en", {"title": "x", "price": "$1"}, tmp_path / "out", NAME, templates_dir=folder)
+        assert not image.getexif() and "exif" not in image.info and "comment" not in image.info and "icc_profile" not in image.info
+    # The photo is part of the approved template: a replaced file is refused until the template is saved again.
+    Image.new("RGB", (64, 48), (0, 200, 0)).save(folder / "bg.jpg", "JPEG")
+    with pytest.raises(render.RenderError) as caught:
+        render.render(with_photo, "en", {"title": "x", "price": "$1"}, tmp_path / "out", NAME, templates_dir=folder)
+    assert caught.value.code == "template_changed"
+
+
+@pytest.mark.parametrize("name", ["../escape.jpg", "C:/Windows/x.jpg", "\\\\server\\share\\x.jpg", "sub/x.jpg", ".hidden.jpg", ""])
+def test_a_background_must_be_a_plain_file_name(tmp_path, name):
+    folder = tmp_path / "templates"
+    folder.mkdir()
+    bad = {**TEMPLATE, "background": {"image": name, "sha256": "0" * 64}}
+    with pytest.raises(render.RenderError) as caught:
+        render.render(bad, "en", {"title": "x", "price": "$1"}, tmp_path / "out", NAME, templates_dir=folder)
+    assert caught.value.code == "bad_template"
+
+
+def test_only_ordinary_photos_up_to_40_megapixels_are_opened(tmp_path):
+    (tmp_path / "notes.txt").write_text("not a photo")
+    with pytest.raises(render.RenderError) as caught:
+        render.strip_metadata(tmp_path / "notes.txt", tmp_path / "out.png")
+    assert caught.value.code == "bad_photo"
+    Image.new("L", (8000, 6000)).save(tmp_path / "huge.png")  # 48 MP
+    with pytest.raises(render.RenderError) as caught:
+        render.strip_metadata(tmp_path / "huge.png", tmp_path / "out.png")
+    assert caught.value.code == "bad_photo"
+
+
+def test_chinese_lines_never_start_with_closing_punctuation(tmp_path):
+    font = render._font(render.fonts.font_path("NotoSansSC.ttf"), 40, 400)
+    lines = render._wrap("游戏币即时到账，安全可靠。" * 4, font, 200, "zh", "ltr", "zh-Hans")
+    assert all(line[0] not in render._NO_LINE_START for line in lines), lines
+    lines = render._wrap("游戏币（即时到账）" * 4, font, 200, "zh", "ltr", "zh-Hans")
+    assert all(line[-1] not in render._NO_LINE_END for line in lines), lines
+
+
+@pytest.mark.parametrize("size", [[0, 100], [100, -1], ["a", 1], None])
+def test_a_bad_image_size_is_a_bad_template(tmp_path, size):
+    with pytest.raises(render.RenderError) as caught:
+        render.render({**TEMPLATE, "size": size}, "en", {"title": "x", "price": "$1"}, tmp_path, NAME)
+    assert caught.value.code == "bad_template"
+
+
+def test_a_box_with_a_zero_size_is_a_bad_template(tmp_path):
+    with pytest.raises(render.RenderError) as caught:
+        draw(tmp_path, "en", "x", template={**TEMPLATE, "boxes": [{**TEMPLATE["boxes"][0], "size": 0, "min_size": 0}]})
+    assert caught.value.code == "bad_template"
+
+
+def test_the_renderer_id_names_what_draws_the_images():
+    rid = render.renderer_id()
+    assert len(rid) == 64 and rid == render.renderer_id()
 
 
 def test_strip_metadata_removes_exif_and_comments(tmp_path):
@@ -148,6 +203,6 @@ def test_strip_metadata_removes_exif_and_comments(tmp_path):
         assert before.getexif()
     result = render.strip_metadata(source, tmp_path / "out.jpg")
     data = Path(result["path"]).read_bytes()
-    assert b"SecretCam" not in data and b"private note" not in data
+    assert b"SecretCam" not in data and b"private note" not in data and b"Editor 1.0" not in data
     with Image.open(io.BytesIO(data)) as after:
         assert not after.getexif()

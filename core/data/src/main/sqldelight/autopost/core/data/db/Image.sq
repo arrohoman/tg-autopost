@@ -44,9 +44,10 @@ INSERT INTO template (template_id, version, layout, layout_hash, draws, shows_pr
 imageByKey:
 SELECT * FROM image WHERE image_key = ?;
 
-insertImage:
+upsertImage:
 INSERT INTO image (image_key, product_id, template_id, template_version, language, data_hash, file_name, file_sha256, created_at_ms, last_used_ms)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (image_key) DO UPDATE SET file_name = excluded.file_name, file_sha256 = excluded.file_sha256, last_used_ms = excluded.last_used_ms;
 
 touchImage:
 UPDATE image SET last_used_ms = ? WHERE image_key = ?;
@@ -57,5 +58,8 @@ UPDATE image SET kept = 1 WHERE image_key = ?;
 staleImages:
 SELECT * FROM image WHERE kept = 0 AND last_used_ms < ? ORDER BY last_used_ms;
 
-forgetImage:
-DELETE FROM image WHERE image_key = ? AND kept = 0;
+forgetIfStale:
+DELETE FROM image WHERE image_key = ? AND kept = 0 AND last_used_ms < ?;
+
+changes:
+SELECT changes();

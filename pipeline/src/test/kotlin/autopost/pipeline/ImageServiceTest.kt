@@ -27,6 +27,7 @@ class ImageServiceTest {
     lateinit var dir: Path
 
     private val clock = FakeClock()
+    private var renderer = "renderer-1"
 
     private val withPrice =
         """{"id":"card","version":1,"size":[400,200],"boxes":[{"text":"{title}","x":0,"y":0,"width":400,"height":100},""" +
@@ -48,6 +49,7 @@ class ImageServiceTest {
                     out.writeText("png")
                     Outcome.Ok(buildJsonObject { put("sha256", "ab") })
                 }
+                "renderer_info" -> Outcome.Ok(buildJsonObject { put("renderer", renderer) })
                 else -> Outcome.Ok(buildJsonObject {})
             }
         }
@@ -76,7 +78,7 @@ class ImageServiceTest {
         assertTrue(second.reused)
         assertEquals(first.file, second.file)
         assertEquals(1, renders())
-        val values = helper.calls.single().second.getValue("values").jsonObject
+        val values = helper.calls.single { it.first == "render_image" }.second.getValue("values").jsonObject
         assertEquals("$4.99", values.getValue("price").jsonPrimitive.content)
     }
 
@@ -117,7 +119,7 @@ class ImageServiceTest {
         assertEquals(ImageError.NotALaunchLanguage("bn"), (service.imageFor(product(), "card", "bn") as Outcome.Err).error)
         assertEquals(ImageError.NoSuchTemplate, (service.imageFor(product(), "none", "en") as Outcome.Err).error)
         service.saveTemplate("plain", titleOnly, "owner")
-        assertIs<ImageError.BadTemplate>((service.imageFor(product(title = "Coins now $4.99"), "plain", "en") as Outcome.Err).error)
+        assertIs<ImageError.ProductTextHasPrice>((service.imageFor(product(title = "Coins now $4.99"), "plain", "en") as Outcome.Err).error)
         assertEquals(0, renders())
     }
 
@@ -149,5 +151,55 @@ class ImageServiceTest {
     fun `a layout that is not JSON or has no text boxes is refused`(): Unit = withKit {
         assertIs<Outcome.Err<ImageError>>(service.saveTemplate("x", "not json", "owner"))
         assertIs<Outcome.Err<ImageError>>(service.saveTemplate("x", """{"boxes":[]}""", "owner"))
+    }
+
+    @Test
+    fun `prices are always shown in US dollars`(): Unit = withKit {
+        service.saveTemplate("card", withPrice, "owner")
+        val source = db.sources.sources().firstOrNull() ?: db.website()
+        val euro = ProductListing("eur", "Gift Card 25", "card", "", "", Money(2500, "EUR"), true)
+        val id = (db.repo.ingest(source.id, euro) as IngestResult.Created).productId
+        assertEquals(ImageError.PriceNotInUsd("EUR"), (service.imageFor(db.repo.product(id)!!, "card", "en") as Outcome.Err).error)
+        service.saveTemplate("plain", titleOnly, "owner")
+        assertIs<Outcome.Ok<*>>(service.imageFor(db.repo.product(id)!!, "plain", "en")) // a template without the price is fine
+    }
+
+    @Test
+    fun `a template whose own words carry a price is refused`(): Unit = withKit {
+        val typed = titleOnly.replace("\"{title}\"", "\"{title} - only \$4.99\"")
+        assertIs<ImageError.BadTemplate>((service.saveTemplate("plain", typed, "owner") as Outcome.Err).error)
+        val fine = titleOnly.replace("\"{title}\"", "\"{title} - only {price}\"")
+        assertIs<Outcome.Ok<*>>(service.saveTemplate("plain", fine, "owner"))
+    }
+
+    @Test
+    fun `a background photo is pinned by its hash, so a replaced photo is a new version`(): Unit = withKit {
+        val templates = dir.resolve("templates")
+        java.nio.file.Files.createDirectories(templates)
+        templates.resolve("bg.png").writeText("photo one")
+        val layout = titleOnly.replace("\"boxes\"", "\"background\":{\"image\":\"bg.png\"},\"boxes\"")
+        val v1 = (service.saveTemplate("plain", layout, "owner") as Outcome.Ok).value
+        kotlin.test.assertTrue("sha256" in v1.layout)
+        assertEquals(v1, (service.saveTemplate("plain", layout, "owner") as Outcome.Ok).value)
+        templates.resolve("bg.png").writeText("photo two")
+        assertEquals(2, (service.saveTemplate("plain", layout, "owner") as Outcome.Ok).value.version)
+        val escape = titleOnly.replace("\"boxes\"", "\"background\":{\"image\":\"../bg.png\"},\"boxes\"")
+        assertIs<ImageError.BadTemplate>((service.saveTemplate("plain", escape, "owner") as Outcome.Err).error)
+    }
+
+    @Test
+    fun `an update to what draws the images draws them again`(): Unit = withKit {
+        service.saveTemplate("card", withPrice, "owner")
+        val p = product()
+        service.imageFor(p, "card", "en")
+        renderer = "renderer-2"
+        val updated = ImageService(helper, db.images, images, dir.resolve("templates"))
+        assertFalse((updated.imageFor(p, "card", "en") as Outcome.Ok).value.reused)
+    }
+
+    @Test
+    fun `a box without a text, or with a text that is not words, is a bad template`(): Unit = withKit {
+        assertIs<Outcome.Err<ImageError>>(service.saveTemplate("x", """{"boxes":[{"x":1}]}""", "owner"))
+        assertIs<Outcome.Err<ImageError>>(service.saveTemplate("x", """{"boxes":[{"text":5}]}""", "owner"))
     }
 }

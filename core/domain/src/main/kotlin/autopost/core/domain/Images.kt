@@ -2,6 +2,9 @@ package autopost.core.domain
 
 import java.security.MessageDigest
 
+/** Which template version an image is drawn from. */
+data class TemplateRef(val id: String, val version: Int, val layoutHash: String)
+
 /** A launch language (PLAN.md, Starting values): English first, then the owner's 10. */
 data class LaunchLanguage(val code: String, val name: String, val rightToLeft: Boolean = false)
 
@@ -40,8 +43,9 @@ object ImageKeys {
     fun dataHash(used: Set<String>, values: Map<String, String>): String =
         sha256(used.sorted().flatMap { listOf(it, values[it].orEmpty()) })
 
-    fun key(templateId: String, templateVersion: Int, layoutHash: String, language: String, dataHash: String): String =
-        sha256(listOf("image-v1", templateId, templateVersion.toString(), layoutHash, language, dataHash))
+    /** [renderer] names what draws the image (helper, Pillow, fonts): an update draws images again instead of reusing them. */
+    fun key(template: TemplateRef, language: String, dataHash: String, renderer: String): String =
+        sha256(listOf("image-v2", template.id, template.version.toString(), template.layoutHash, language, dataHash, renderer))
 
     /** Each part is length-prefixed, so ("ab", "c") and ("a", "bc") never collide. */
     fun sha256(parts: List<String>): String {

@@ -88,7 +88,17 @@ def template_info(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def strip_metadata(args: dict[str, Any]) -> dict[str, Any]:
-    return _render_module().strip_metadata(Path(args["source"]), Path(args["target"]))
+    render = _render_module()
+    try:
+        return render.strip_metadata(Path(args["source"]), Path(args["target"]))
+    except render.RenderError as error:
+        raise JobError(error.code, error.message) from error
+
+
+def renderer_info(_args: dict[str, Any]) -> dict[str, Any]:
+    """What draws the images, as one id: it goes into every image key, so an update never reuses old drawings."""
+    render = _render_module()
+    return {"renderer": render.renderer_id(), "text_layout": render.has_text_layout()}
 
 
 def default_handlers() -> dict[str, Handler]:
@@ -99,4 +109,5 @@ def default_handlers() -> dict[str, Handler]:
         "render_image": render_image,
         "template_info": template_info,
         "strip_metadata": strip_metadata,
+        "renderer_info": renderer_info,
     }

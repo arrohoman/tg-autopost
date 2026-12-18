@@ -9,6 +9,7 @@ import autopost.core.domain.ImageKeys
 import autopost.core.domain.LaunchLanguages
 import autopost.core.domain.Outcome
 import autopost.core.domain.PriceText
+import autopost.core.domain.TemplateRef
 import autopost.core.domain.kit.PriceRules
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -20,7 +21,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.security.MessageDigest
 import java.time.Duration
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
@@ -33,6 +36,12 @@ sealed interface ImageError {
     /** The template shows the price and the product has no confirmed price: nothing is drawn rather than a wrong price. */
     data object NoPrice : ImageError
 
+    /** Prices are always shown in US dollars; this product's price is in another currency. */
+    data class PriceNotInUsd(val currency: String) : ImageError
+
+    /** The product's own title or description carries a price; only {price} may show one (guardrail 14). */
+    data class ProductTextHasPrice(val found: List<String>) : ImageError
+
     data class BadTemplate(val reason: String) : ImageError
 
     data class RenderFailed(val reason: String) : ImageError
@@ -43,8 +52,9 @@ data class ProductImage(val record: ImageRecord, val file: Path, val reused: Boo
 
 /**
  * Draws each product's image per template and language through the helper (PLAN.md Sprint 6). The image key covers the
- * template version, the language and only the values the template shows, so the same data reuses the same file and a
- * price change re-draws only templates that show the price. Files not used by a sent post go after 30 days.
+ * template version (its layout and background photo), the language, only the values the template shows and what draws
+ * it (helper, Pillow, fonts), so the same data reuses the same file and a price change re-draws only templates that show
+ * the price. Prices are always shown in US dollars. Files not used by a sent post go after 30 days.
  */
 class ImageService(
     private val helper: Helper,
@@ -53,55 +63,95 @@ class ImageService(
     private val templatesDir: Path,
     private val renderTimeout: Duration = Duration.ofSeconds(RENDER_SECONDS),
 ) {
-    /** Reads a template's layout and saves it as the next version if it changed. */
+    @Volatile private var renderer: String? = null
+
+    /**
+     * Reads a template's layout and saves it as the next version if it changed. Its own words may not carry a price
+     * (only {price} may), and a background photo's SHA-256 is written into the layout, so a replaced photo is a new
+     * version that needs approval again, never a silent change to an approved one.
+     */
     fun saveTemplate(id: String, layout: String, actor: String): Outcome<TemplateVersion, ImageError> {
         val json = runCatching { Json.parseToJsonElement(layout).jsonObject }.getOrNull()
             ?: return Outcome.Err(ImageError.BadTemplate("the layout is not a JSON object"))
-        val boxes = (json["boxes"] as? JsonArray)?.mapNotNull { (it as? JsonObject)?.get("text")?.jsonPrimitive?.contentOrNull }
-        if (boxes.isNullOrEmpty()) return Outcome.Err(ImageError.BadTemplate("the layout has no text boxes"))
-        return Outcome.Ok(images.saveTemplate(id, layout, ImageKeys.placeholders(boxes), actor))
+        val texts = boxTexts(json) ?: return Outcome.Err(ImageError.BadTemplate("every box needs a text, and there must be one"))
+        val typed = texts.flatMap { PriceRules.typedPrices(it.replace(PLACEHOLDER, " ")) }
+        if (typed.isNotEmpty()) return Outcome.Err(ImageError.BadTemplate("the template's own words carry a price: $typed"))
+        val withPhoto = when (val background = json["background"]) {
+            is JsonObject -> when (val pinned = pinPhoto(background)) {
+                is Outcome.Err -> return Outcome.Err(pinned.error)
+                is Outcome.Ok -> JsonObject(json + ("background" to pinned.value))
+            }
+            else -> json
+        }
+        return Outcome.Ok(images.saveTemplate(id, withPhoto.toString(), ImageKeys.placeholders(texts), actor))
     }
 
-    /** The values a product gives a template. The price is the confirmed one, written the usual way ("$4.99"). */
+    private fun boxTexts(json: JsonObject): List<String>? {
+        val boxes = json["boxes"] as? JsonArray ?: return null
+        val texts = boxes.map { box ->
+            ((box as? JsonObject)?.get("text") as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+        }
+        return texts.ifEmpty { null }
+    }
+
+    private fun pinPhoto(background: JsonObject): Outcome<JsonObject, ImageError> {
+        val name = (background["image"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        if (!PHOTO_NAME.matches(name) ||
+            ".." in name
+        ) {
+            return Outcome.Err(ImageError.BadTemplate("the background must be a plain file name"))
+        }
+        val file = templatesDir.resolve(name)
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            return Outcome.Err(ImageError.BadTemplate("$name is not a file in the templates folder"))
+        }
+        val sha = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)).joinToString("") { "%02x".format(it) }
+        return Outcome.Ok(JsonObject(mapOf("image" to JsonPrimitive(name), "sha256" to JsonPrimitive(sha))))
+    }
+
+    /** The values a product gives a template. The price is the confirmed one, in US dollars, written "$4.99". */
     fun valuesFor(product: CatalogProduct): Map<String, String> = buildMap {
         put("title", product.title)
         put("description", product.description)
-        product.price?.let { put("price", PriceText.show(it)) }
+        product.price?.takeIf(PriceRules::canShow)?.let { put("price", PriceText.show(it)) }
     }
 
     suspend fun imageFor(product: CatalogProduct, templateId: String, language: String): Outcome<ProductImage, ImageError> {
         val template = images.latestTemplate(templateId)
-        val values = valuesFor(product)
         val problem = when {
             LaunchLanguages.byCode(language) == null -> ImageError.NotALaunchLanguage(language)
             template == null -> ImageError.NoSuchTemplate
-            else -> problemWith(template, values)
+            else -> problemWith(template, product)
         }
         if (problem != null || template == null) return Outcome.Err(problem ?: ImageError.NoSuchTemplate)
-        val dataHash = ImageKeys.dataHash(template.placeholders, values)
-        val job = Job(product, template, language, values.filterKeys { it in template.placeholders }, dataHash)
-        val existing = images.image(job.key)
-        if (existing != null) {
-            val file = imagesDir.resolve(existing.fileName)
-            if (file.exists()) {
-                images.touch(job.key)
-                return Outcome.Ok(ProductImage(existing, file, reused = true))
-            }
-            images.forget(job.key) // the file went missing: draw it again
+        val renderer = rendererId() ?: return Outcome.Err(ImageError.RenderFailed("the helper could not say what draws the images"))
+        val values = valuesFor(product).filterKeys { it in template.placeholders }
+        val job = Job(product, template, language, values, renderer)
+        images.claim(job.key) { imagesDir.resolve(it.fileName).exists() }?.let {
+            return Outcome.Ok(ProductImage(it, imagesDir.resolve(it.fileName), reused = true))
         }
         return draw(job)
     }
 
-    private fun problemWith(template: TemplateVersion, values: Map<String, String>): ImageError? {
-        val missing = template.placeholders - values.keys
-        // Words drawn on an image are post text too: a typed price outside {price} is refused (guardrail 14).
+    private fun problemWith(template: TemplateVersion, product: CatalogProduct): ImageError? {
+        val values = valuesFor(product)
+        val missing = template.placeholders - values.keys - "price"
+        // Words drawn on an image are post text too: only {price} may show a price (guardrail 14).
         val typed = template.placeholders.filter { it != "price" && it in values }.flatMap { PriceRules.typedPrices(values.getValue(it)) }
+        val price = product.price
         return when {
-            template.showsPrice && "price" !in values -> ImageError.NoPrice
+            template.showsPrice && price == null -> ImageError.NoPrice
+            template.showsPrice && !PriceRules.canShow(price) -> ImageError.PriceNotInUsd(price?.currency.orEmpty())
             missing.isNotEmpty() -> ImageError.BadTemplate("the template shows ${missing.sorted()}, which products do not have")
-            typed.isNotEmpty() -> ImageError.BadTemplate("a typed price would be drawn outside {price}: $typed")
+            typed.isNotEmpty() -> ImageError.ProductTextHasPrice(typed)
             else -> null
         }
+    }
+
+    private suspend fun rendererId(): String? {
+        renderer?.let { return it }
+        val reply = helper.call("renderer_info", JsonObject(emptyMap()), renderTimeout) as? Outcome.Ok ?: return null
+        return reply.value["renderer"]?.jsonPrimitive?.contentOrNull?.also { renderer = it }
     }
 
     private class Job(
@@ -109,9 +159,10 @@ class ImageService(
         val template: TemplateVersion,
         val language: String,
         val values: Map<String, String>,
-        val dataHash: String,
+        renderer: String,
     ) {
-        val key: String = ImageKeys.key(template.id, template.version, template.layoutHash, language, dataHash)
+        val dataHash: String = ImageKeys.dataHash(template.placeholders, values)
+        val key: String = ImageKeys.key(TemplateRef(template.id, template.version, template.layoutHash), language, dataHash, renderer)
     }
 
     private suspend fun draw(job: Job): Outcome<ProductImage, ImageError> {
@@ -138,12 +189,8 @@ class ImageService(
         }
     }
 
-    /** Deletes image files not used by a sent post for 30 days. Returns how many went. */
-    fun cleanup(): Int = images.stale().count { record ->
-        imagesDir.resolve(record.fileName).deleteIfExists()
-        images.forget(record.key)
-        true
-    }
+    /** Deletes image files not used by a sent post for 30 days, never one being handed out. Returns how many went. */
+    fun cleanup(): Int = images.removeStale { imagesDir.resolve(it.fileName).deleteIfExists() }
 
     /** Copies a product photo with all its metadata (EXIF, GPS, comments) removed. */
     suspend fun cleanPhoto(source: Path, target: Path): Outcome<Path, ImageError> {
@@ -168,5 +215,7 @@ class ImageService(
 
     private companion object {
         const val RENDER_SECONDS = 60L
+        val PLACEHOLDER = Regex("""\{[a-z_]+\}""")
+        val PHOTO_NAME = Regex("""[A-Za-z0-9][A-Za-z0-9._-]{0,120}""")
     }
 }

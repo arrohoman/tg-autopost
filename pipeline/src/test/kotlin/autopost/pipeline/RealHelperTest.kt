@@ -63,7 +63,7 @@ class RealHelperTest {
     }
 
     @Test
-    fun `the real helper draws an Arabic image with joined letters`(): Unit = withRealHelper { helper ->
+    fun `the real helper draws an Arabic image (its shaping is proved by the golden images)`(): Unit = withRealHelper { helper ->
         val out = kotlin.io.path.createTempDirectory("autopost-render")
         val template = kotlinx.serialization.json.Json.parseToJsonElement(
             """{"size":[400,200],"background":"#000000","boxes":[{"text":"{title}","x":10,"y":10,"width":380,"height":180}]}""",

@@ -79,10 +79,24 @@ class ImageRepository(private val db: AutopostDatabase, private val clock: Clock
 
     fun image(key: String): ImageRecord? = DbLock.run { q.imageByKey(key).executeAsOneOrNull()?.toRecord() }
 
+    /**
+     * Hands out an image for use if its file is there ([usable]), marking it used, all under the same lock as [removeStale]:
+     * a file is never deleted between being found and being handed out.
+     */
+    fun claim(key: String, usable: (ImageRecord) -> Boolean): ImageRecord? = DbLock.run {
+        db.transactionWithResult {
+            val record = q.imageByKey(key).executeAsOneOrNull()?.toRecord()
+            if (record == null || !usable(record)) return@transactionWithResult null
+            q.touchImage(clock.instant().toEpochMilli(), key)
+            record
+        }
+    }
+
+    /** Records a drawn image, or refreshes the row of one drawn again (its "kept" mark stays as it was). */
     fun recordImage(new: NewImage): ImageRecord = DbLock.run {
         db.transactionWithResult {
             val now = clock.instant().toEpochMilli()
-            q.insertImage(
+            q.upsertImage(
                 new.key, new.productId, new.template.id, new.template.version.toLong(), new.language, new.dataHash, new.fileName,
                 new.fileSha256, now, now,
             )
@@ -90,18 +104,34 @@ class ImageRepository(private val db: AutopostDatabase, private val clock: Clock
         }
     }
 
-    fun touch(key: String): Unit = DbLock.run { q.touchImage(clock.instant().toEpochMilli(), key) }
-
-    /** The image went out with a sent post: its file is kept for good (Sprint 10 calls this). */
-    fun keep(key: String): Unit = DbLock.run { q.keepImage(key) }
+    /** The image went out with a sent post: its file is kept for good (Sprint 10 calls this). False if there is no such image. */
+    fun keep(key: String): Boolean = DbLock.run {
+        db.transactionWithResult {
+            q.keepImage(key)
+            q.changes().executeAsOne() == 1L
+        }
+    }
 
     /** Images not used by a sent post and not used for [unusedFor] (30 days by default). */
     fun stale(unusedFor: Duration = UNUSED_FOR): List<ImageRecord> = DbLock.run {
         q.staleImages(clock.instant().minus(unusedFor).toEpochMilli()).executeAsList().map { it.toRecord() }
     }
 
-    /** Forgets an image row once its file is gone. A kept image is never forgotten. */
-    fun forget(key: String): Unit = DbLock.run { q.forgetImage(key) }
+    /**
+     * Removes images not used by a sent post for [unusedFor]: each row is removed only if it is still stale at that
+     * moment, and its file ([deleteFile]) only then, under the lock [claim] takes. Returns how many went.
+     */
+    fun removeStale(unusedFor: Duration = UNUSED_FOR, deleteFile: (ImageRecord) -> Unit): Int = DbLock.run {
+        val cutoff = clock.instant().minus(unusedFor).toEpochMilli()
+        stale(unusedFor).count { record ->
+            db.transactionWithResult {
+                q.forgetIfStale(record.key, cutoff)
+                val removed = q.changes().executeAsOne() == 1L
+                if (removed) deleteFile(record)
+                removed
+            }
+        }
+    }
 
     private fun TemplateRow.toVersion() = TemplateVersion(
         template_id,

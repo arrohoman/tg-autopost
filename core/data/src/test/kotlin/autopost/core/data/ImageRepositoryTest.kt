@@ -60,6 +60,21 @@ class ImageRepositoryTest {
     }
 
     @Test
+    fun `an image used just before cleanup is not removed, and drawing it again keeps its kept mark`(): Unit = withKit {
+        val t = images.saveTemplate("card", "{}", emptySet(), "owner")
+        image("aa", t)
+        images.keep("aa")
+        image("bb", t)
+        clock.advance(Duration.ofDays(31))
+        assertTrue(images.claim("bb") { true } != null) // handed out for a post: now in use
+        assertEquals(0, images.removeStale { error("must not delete a file in use") })
+        image("aa", t) // drawn again (for instance after its file went missing)
+        assertTrue(images.image("aa")!!.kept)
+        assertNull(images.claim("zz") { true })
+        assertNull(images.claim("bb") { false }) // file missing: not handed out
+    }
+
+    @Test
     fun `a saved template version can never be edited`(): Unit = withKit {
         images.saveTemplate("card", "{}", emptySet(), "owner")
         assertFailsWith<SQLException> { db.driver.execute(null, "UPDATE template SET layout = 'x'", 0) }
@@ -73,12 +88,15 @@ class ImageRepositoryTest {
         image("cc", t)
         images.keep("bb")
         clock.advance(Duration.ofDays(20))
-        images.touch("cc")
+        images.claim("cc") { true }
         clock.advance(Duration.ofDays(11))
         assertEquals(listOf("aa"), images.stale().map { it.key })
-        images.forget("aa")
-        images.forget("bb") // kept: never forgotten
+        val deleted = mutableListOf<String>()
+        assertEquals(1, images.removeStale { deleted += it.key })
+        assertEquals(listOf("aa"), deleted)
         assertNull(images.image("aa"))
         assertTrue(images.image("bb")!!.kept)
+        assertFalse(images.keep("aa")) // gone: keeping it says so instead of doing nothing quietly
+        assertTrue(images.keep("cc"))
     }
 }

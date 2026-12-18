@@ -17,6 +17,15 @@ object PriceRules {
     private const val PERCENT_BASE = 100L
 
     /**
+     * Prices are always shown in US dollars (owner, 2026-12-19): post text and images change language, never currency.
+     * A product priced in anything else has no price that can be shown, so nothing showing a price is made for it.
+     */
+    const val SHOWN_CURRENCY = "USD"
+
+    /** The price can be shown in a post or an image: there is one, and it is in US dollars. */
+    fun canShow(price: Money?): Boolean = price != null && price.currency == SHOWN_CURRENCY
+
+    /**
      * Does a newly seen price wait for a person before it is used? A change of [percent] or more either way (default
      * from Settings, 30%), or a change of currency, holds the product's posts until a person confirms the new price.
      * The same price never holds, and a missing price on either side never does.

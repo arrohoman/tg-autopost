@@ -51,8 +51,11 @@ def _unzstd(data: bytes) -> bytes:
 
 
 def fetch(include_fribidi: bool = sys.platform == "win32") -> None:
-    manifest = json.loads((ROOT / "assets.json").read_text(encoding="utf-8"))
+    manifest_text = (ROOT / "assets.json").read_text(encoding="utf-8")
+    manifest = json.loads(manifest_text)
     ASSETS.mkdir(parents=True, exist_ok=True)
+    # The helper reads the hashes from its own copy (the shipped runtime has no helper-python folder).
+    (ASSETS / "assets.json").write_text(manifest_text, encoding="utf-8")
     commit = manifest["fonts_commit"]
     for font in manifest["fonts"]:
         target = ASSETS / font["file"]
@@ -64,7 +67,7 @@ def fetch(include_fribidi: bool = sys.platform == "win32") -> None:
     if include_fribidi:
         fb = manifest["fribidi"]
         target = ASSETS / fb["file"]
-        if not target.exists():
+        if not _have(target, fb["dll_sha256"]):
             package = _checked(_get(fb["url"]), fb["sha256"], fb["url"])
             with zipfile.ZipFile(io.BytesIO(package)) as conda:
                 inner = next(n for n in conda.namelist() if n.startswith("pkg-") and n.endswith(".tar.zst"))
@@ -72,7 +75,7 @@ def fetch(include_fribidi: bool = sys.platform == "win32") -> None:
                     member = tar.extractfile(fb["member"])
                     if member is None:
                         raise SystemExit(f"{fb['member']} is not in the package")
-                    target.write_bytes(member.read())
+                    target.write_bytes(_checked(member.read(), fb["dll_sha256"], fb["member"]))
             print(f"fetched {fb['file']}")
 
 

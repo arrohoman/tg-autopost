@@ -19,25 +19,53 @@ A template is a JSON object:
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import sys
+import uuid
+import warnings
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
-from . import fonts
+from . import __version__, fonts
 
-# FriBiDi (Windows) sits with the fonts. Pillow looks for it on PATH when its layout module loads, so this comes first.
-if sys.platform == "win32" and (fonts.ASSETS / "fribidi-0.dll").exists():
+
+def _load_fribidi() -> None:
+    """Loads FriBiDi (Windows) by its full path, after checking its SHA-256, before Pillow's layout module asks for it by
+    name: a DLL of the same name planted in the working folder can then never be the one used."""
+    if sys.platform != "win32":
+        return
+    dll = fonts.ASSETS / "fribidi-0.dll"
+    if not dll.exists():
+        return
+    manifest = json.loads((fonts.ASSETS / "assets.json").read_text(encoding="utf-8"))
+    if hashlib.sha256(dll.read_bytes()).hexdigest() != manifest["fribidi"]["dll_sha256"]:
+        raise RuntimeError("fribidi-0.dll does not match its SHA-256; it is not loaded")
+    import ctypes
+
+    ctypes.WinDLL(str(dll))
     os.environ["PATH"] = str(fonts.ASSETS) + os.pathsep + os.environ.get("PATH", "")
 
+
+_load_fribidi()
+
 from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps, features  # noqa: E402
+
+# Photos: only these formats, and nothing over 40 megapixels (a decompression bomb is refused, not just warned about).
+PHOTO_FORMATS = ["JPEG", "PNG", "WEBP", "GIF"]
+Image.MAX_IMAGE_PIXELS = 40_000_000
 
 PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
 MAX_SIDE = 4096
 SHRINK_STEP = 2
 _NAME = re.compile(r"[0-9a-f]{16,64}\.png")
+
+
+# Chinese lines never start with closing punctuation or end with opening punctuation.
+_NO_LINE_START = set("，。、！？；：）」』】》〉,.!?;:)")
+_NO_LINE_END = set("（「『【《〈(")
 
 
 class RenderError(Exception):
@@ -75,27 +103,41 @@ def placeholders(template: dict[str, Any]) -> set[str]:
 def _boxes(template: dict[str, Any], width: int, height: int) -> list[Box]:
     boxes = []
     for raw in template.get("boxes", []):
-        box = Box(
-            text=str(raw["text"]),
-            x=int(raw["x"]),
-            y=int(raw["y"]),
-            width=int(raw["width"]),
-            height=int(raw["height"]),
-            size=int(raw.get("size", 48)),
-            min_size=int(raw.get("min_size", 24)),
-            weight=int(raw.get("weight", 400)),
-            color=str(raw.get("color", "#000000")),
-            align=str(raw.get("align", "start")),
-            line_spacing=float(raw.get("line_spacing", 1.2)),
-            font=str(raw.get("font", "language")),
-        )
+        if not isinstance(raw, dict) or not isinstance(raw.get("text"), str):
+            raise RenderError("bad_template", "every box needs a text")
+        try:
+            box = _box(raw)
+        except (KeyError, TypeError, ValueError) as error:
+            raise RenderError("bad_template", f"box {raw} is not valid") from error
+        if box.size <= 0 or box.min_size <= 0 or box.width <= 0 or box.height <= 0 or box.line_spacing <= 0:
+            raise RenderError("bad_template", f"box {raw} has a size of zero or less")
         if box.align not in ("start", "center", "end") or box.font not in ("language", "latin"):
             raise RenderError("bad_template", f"unknown align or font in box {raw}")
         if box.x < 0 or box.y < 0 or box.x + box.width > width or box.y + box.height > height or box.min_size > box.size:
             raise RenderError("bad_template", f"box {raw} does not fit the image")
-        ImageColor.getrgb(box.color)
+        try:
+            ImageColor.getrgb(box.color)
+        except ValueError as error:
+            raise RenderError("bad_template", f"box {raw} has an unknown colour") from error
         boxes.append(box)
     return boxes
+
+
+def _box(raw: dict[str, Any]) -> Box:
+    return Box(
+        text=str(raw["text"]),
+        x=int(raw["x"]),
+        y=int(raw["y"]),
+        width=int(raw["width"]),
+        height=int(raw["height"]),
+        size=int(raw.get("size", 48)),
+        min_size=int(raw.get("min_size", 24)),
+        weight=int(raw.get("weight", 400)),
+        color=str(raw.get("color", "#000000")),
+        align=str(raw.get("align", "start")),
+        line_spacing=float(raw.get("line_spacing", 1.2)),
+        font=str(raw.get("font", "language")),
+    )
 
 
 def _font(path: Path, size: int, weight: int) -> ImageFont.FreeTypeFont:
@@ -129,13 +171,18 @@ def _wrap(text: str, font: ImageFont.FreeTypeFont, width: int, language: str, di
         line = ""
         for token in _tokens(paragraph, language):
             candidate = line + token
-            if not line or length(candidate.strip()) <= width:
+            # Closing punctuation stays with the line before it, even if that makes the line too wide (the text shrinks).
+            if not line or length(candidate.strip()) <= width or token in _NO_LINE_START:
                 line = candidate
                 continue
+            carried = ""
+            while line and line[-1] in _NO_LINE_END:  # opening punctuation moves down with what it opens
+                carried = line[-1] + carried
+                line = line[:-1]
             lines.append(line.strip())
-            line = token.lstrip()
+            line = carried + token.lstrip()
         lines.append(line.strip())
-    return lines
+    return [line for line in lines if line] or [""]
 
 
 def _fit(box: Box, text: str, path: Path, language: str, direction: str, tag: str):
@@ -150,23 +197,65 @@ def _fit(box: Box, text: str, path: Path, language: str, direction: str, tag: st
     raise RenderError("text_too_long", f"{text!r} does not fit its box even at size {box.min_size}")
 
 
+def _photo_name(name: str) -> str:
+    """A background photo is a plain file name inside the templates folder: no folders, drives, UNC names or "..", checked
+    before anything touches the disk (a UNC name would otherwise open a network connection)."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,120}", name) or ".." in name or PurePath(name).name != name:
+        raise RenderError("bad_template", "the background must be a plain file name inside the templates folder")
+    return name
+
+
+def _open_photo(path: Path) -> Image.Image:
+    try:
+        with warnings.catch_warnings():
+            # Over the limit is refused, not just warned about, whatever warning filters the caller has set.
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            return Image.open(path, formats=PHOTO_FORMATS)
+    except (Image.UnidentifiedImageError, Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
+        raise RenderError("bad_photo", f"{path.name} is not a photo the app accepts (JPEG, PNG, WEBP or GIF up to 40 MP)") from error
+
+
 def _background(template: dict[str, Any], size: tuple[int, int], templates_dir: Path | None) -> Image.Image:
     background = template.get("background", "#ffffff")
     if isinstance(background, str):
-        return Image.new("RGB", size, ImageColor.getrgb(background))
-    if templates_dir is None:
+        try:
+            return Image.new("RGB", size, ImageColor.getrgb(background))
+        except ValueError as error:
+            raise RenderError("bad_template", "unknown background colour") from error
+    if templates_dir is None or not isinstance(background, dict):
         raise RenderError("bad_template", "an image background needs the templates folder")
+    name = _photo_name(str(background.get("image", "")))
+    expected = str(background.get("sha256", ""))
     root = templates_dir.resolve()
-    path = (root / str(background["image"])).resolve()
+    path = (root / name).resolve()
     if not path.is_relative_to(root) or not path.is_file():
         raise RenderError("bad_template", "the background image must be a file inside the templates folder")
-    with Image.open(path) as source:
+    # The photo is part of the approved template version: a changed file is refused until the template is saved again.
+    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        raise RenderError("template_changed", f"{name} changed since the template was saved; save the template again")
+    with _open_photo(path) as source:
         upright = ImageOps.exif_transpose(source).convert("RGB")
         fitted = ImageOps.fit(upright, size)
-    # A fresh image with only the pixels: no EXIF, no colour profile, no text chunks come along.
+    # A fresh image with only the pixels: no EXIF, XMP, colour profile, GPS or text chunks come along.
     clean = Image.new("RGB", size)
     clean.paste(fitted)
     return clean
+
+
+def renderer_id() -> str:
+    """Everything that changes how an image looks: this helper's version, Pillow and its layout libraries, and the fonts.
+    It is part of every image key, so an update draws images again instead of reusing ones drawn the old way."""
+    manifest_path = fonts.ASSETS / "assets.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+    parts = [
+        __version__,
+        Image.__version__,
+        str(features.version_feature("raqm")),
+        str(features.version_feature("fribidi")),
+        str(features.version_feature("harfbuzz")),
+        *sorted(f["sha256"] for f in manifest.get("fonts", []) if f["file"].endswith(".ttf")),
+    ]
+    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
 
 
 def render(
@@ -181,7 +270,10 @@ def render(
         raise RenderError("no_text_layout", "Pillow has no libraqm/FriBiDi here, so complex scripts cannot be laid out")
     if not _NAME.fullmatch(name):
         raise RenderError("bad_request", "the file name must be the image key")
-    width, height = (int(v) for v in template["size"])
+    try:
+        width, height = (int(v) for v in template["size"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise RenderError("bad_template", "the template needs a size of two numbers") from error
     if not (0 < width <= MAX_SIDE and 0 < height <= MAX_SIDE):
         raise RenderError("bad_template", "image size out of range")
     try:
@@ -216,7 +308,7 @@ def render(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     target = out_dir / name
-    partial = out_dir / (name + ".part")
+    partial = out_dir / f"{name}.{uuid.uuid4().hex}.part"  # two jobs drawing the same image never share a temp file
     image.save(partial, "PNG", optimize=True)
     os.replace(partial, target)
     return {
@@ -230,14 +322,14 @@ def render(
 
 def strip_metadata(source: Path, target: Path) -> dict[str, Any]:
     """A product photo, upright and with every piece of metadata (EXIF, GPS, profiles, comments) removed."""
-    with Image.open(source) as original:
+    with _open_photo(source) as original:
         upright = ImageOps.exif_transpose(original)
         mode = "RGBA" if upright.mode in ("RGBA", "LA", "P") else "RGB"
         pixels = upright.convert(mode)
     clean = Image.new(mode, pixels.size)
     clean.paste(pixels)
     target.parent.mkdir(parents=True, exist_ok=True)
-    partial = target.with_name(target.name + ".part")
+    partial = target.with_name(f"{target.name}.{uuid.uuid4().hex}.part")
     if mode == "RGB" and target.suffix.lower() in (".jpg", ".jpeg"):
         clean.save(partial, "JPEG", quality=90, optimize=True)
     else:

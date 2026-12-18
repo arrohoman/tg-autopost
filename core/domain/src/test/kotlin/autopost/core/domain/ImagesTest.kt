@@ -2,6 +2,7 @@ package autopost.core.domain
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -11,8 +12,10 @@ class ImagesTest {
     private val withoutPrice = setOf("title")
     private val values = mapOf("title" to "Game Coins 500", "price" to "$4.99")
 
-    private fun key(used: Set<String>, v: Map<String, String> = values, version: Int = 1, layout: String = "h1", language: String = "en") =
-        ImageKeys.key("coins-card", version, layout, language, ImageKeys.dataHash(used, v))
+    private data class Spec(val version: Int = 1, val layout: String = "h1", val language: String = "en", val renderer: String = "r1")
+
+    private fun key(used: Set<String>, v: Map<String, String> = values, spec: Spec = Spec()) =
+        ImageKeys.key(TemplateRef("coins-card", spec.version, spec.layout), spec.language, ImageKeys.dataHash(used, v), spec.renderer)
 
     @Test
     fun `the same data gives the same key, so the file is reused`() {
@@ -35,9 +38,21 @@ class ImagesTest {
 
     @Test
     fun `a new template version, layout or language is a new image`() {
-        assertNotEquals(key(withPrice), key(withPrice, version = 2))
-        assertNotEquals(key(withPrice), key(withPrice, layout = "h2"))
-        assertNotEquals(key(withPrice), key(withPrice, language = "ar"))
+        assertNotEquals(key(withPrice), key(withPrice, spec = Spec(version = 2)))
+        assertNotEquals(key(withPrice), key(withPrice, spec = Spec(layout = "h2")))
+        assertNotEquals(key(withPrice), key(withPrice, spec = Spec(language = "ar")))
+    }
+
+    @Test
+    fun `a renderer or font update is a new image, never a reused old drawing`() {
+        assertNotEquals(key(withPrice), key(withPrice, spec = Spec(renderer = "r2")))
+    }
+
+    @Test
+    fun `prices are shown only in US dollars`() {
+        assertTrue(autopost.core.domain.kit.PriceRules.canShow(Money(499, "USD")))
+        assertFalse(autopost.core.domain.kit.PriceRules.canShow(Money(499, "EUR")))
+        assertFalse(autopost.core.domain.kit.PriceRules.canShow(null))
     }
 
     @Test
