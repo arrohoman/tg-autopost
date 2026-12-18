@@ -27,7 +27,7 @@ Product name: not decided. It must not contain "Telegram" unless "Unofficial" co
 | Built-in browser | JCEF, one process and one profile folder per account |
 | Scheduling | Coroutine scheduler over the saved queue, ticks every minute |
 | Packaging | Compose `packageMsi`, built on Windows, signed; fixed upgrade code |
-| Fonts | Noto families covering all 10 launch languages |
+| Fonts | Noto families covering all 11 launch languages (English plus 10, see PLAN.md Starting values) |
 | Assistant agent (Phase 7) | Hermes Agent (Nous Research, MIT), installed by the owner, two locked profiles (`autopost-learner`, `autopost-operator`), API server on 127.0.0.1 only, model through Ollama or the owner's cloud key |
 
 ## Repository layout

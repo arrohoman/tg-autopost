@@ -15,6 +15,7 @@ These live in one `Defaults.kt` as first-run values. Every one of them is editab
 - Telegram approval: every post is approved by a person. Owner (admin) and Moderator approve posts by default; Staff do not approve unless the owner grants it in Settings. Auto-approve from templates stays off by default (owner can enable per destination).
 - Dry run: a new destination stays in dry run until the owner switches it to live.
 - 30% price-jump threshold and the join limit (5 a day), editable in Settings within the CLAUDE.md ceilings.
+- Launch languages (owner, 2026-12-19): English first, plus Spanish, Portuguese, Vietnamese, Filipino, Chinese (Simplified unless the owner says otherwise), Arabic, Russian, French, Zulu and Swahili: 11 in all, editable in Settings. They replace the plan doc's suggested list (Bangla, Hindi, Urdu, Indonesian).
 
 ## Revision of 2026-12-18 (for the session already building)
 
@@ -242,14 +243,14 @@ Every sprint is built and reviewed on Opus 5.5 (`claude-opus-5-5`). No other mod
     - Kept from the reviews because they are about correctness, not the advanced cases: the strict price grammar, feeds not judging entries that fell off them, "not modified" repeating the last accepted load, a 404 on a page with several products counted as a failed load, a changed product address keeping its history.
 ### Sprint 6: Templates and images
 - **Goal:** each product gets its image per template and language.
-- **Scope:** template file format (text boxes, font, size, colour, alignment, max width, mirrored RTL version, shrink to fit); Pillow rendering with libraqm and fribidi.dll; Noto fonts for all 10 languages; image key includes data hash; cleanup of unused files after 30 days; photo metadata removed.
+- **Scope:** template file format (text boxes, font, size, colour, alignment, max width, mirrored RTL version, shrink to fit); Pillow rendering with libraqm and fribidi.dll; Noto fonts for all 11 launch languages; image key includes data hash; cleanup of unused files after 30 days; photo metadata removed.
 - **Modules:** `helper-python`, `pipeline`.
-- **Acceptance:** Bangla, Hindi, Urdu (Nastaliq) and Arabic render correctly; the same data reuses the same file; price-showing images re-render only when price changes.
+- **Acceptance:** Arabic (right to left, mirrored layout), Chinese, Vietnamese (tone marks) and Russian (Cyrillic) render correctly; the same data reuses the same file; price-showing images re-render only when price changes.
 - **Tests:** golden-image tests per script; cache-key tests.
 
 ### Sprint 7: AI writer and languages
 - **Goal:** one post text per product and language, with placeholders.
-- **Scope:** `DraftWriter` with Ollama, Gemini and Claude; model per language; prompt rules (real price, how to buy, no false claims, admin limits); placeholders only, never typed prices (checked by `PriceRules`); glossary per language; English back-translation; writes only languages that an active destination uses; content hash change retires texts and drafts once per language; 3 redrafts then manual edit; language detection with lingua on the last 200 messages (totals only), 60% majority rule, admin's language wins, monthly recheck; romanised Bangla/Hindi/Urdu asks the owner.
+- **Scope:** `DraftWriter` with Ollama, Gemini and Claude; model per language; prompt rules (real price, how to buy, no false claims, admin limits); placeholders only, never typed prices (checked by `PriceRules`); glossary per language; English back-translation; writes only languages that an active destination uses; content hash change retires texts and drafts once per language; 3 redrafts then manual edit; language detection with lingua on the last 200 messages (totals only), 60% majority rule, admin's language wins, monthly recheck; when detection is unsure (for example a language written in another script), the app asks the owner.
 - **Modules:** `ai`, `pipeline`, `helper-python`.
 - **Acceptance:** no prices in model output (validator rejects digits next to currency); no message text stored from detection; cloud keys only from `SecretStore`.
 - **Tests:** placeholder validator tests; detection totals-only test; fake writer for pipeline tests.
@@ -321,7 +322,7 @@ Every sprint is built and reviewed on Opus 5.5 (`claude-opus-5-5`). No other mod
 
 ### Sprint 15: Hardening and release candidate
 - **Goal:** proven at the target size and safe to hand to the owner.
-- **Scope:** load test in dry run with 10 accounts, 500 groups, 2,000 products in 10 languages (preview under 1 second, start under 10 seconds, 2-hourly check finishes inside the window); security review of secrets, logs and bot; guardrail audit against CLAUDE.md; language test runs read by a native speaker; full-day test on the test DC with a sleep and a crash; owner beta on one account and one destination switched live.
+- **Scope:** load test in dry run with 10 accounts, 500 groups, 2,000 products in 11 languages (preview under 1 second, start under 10 seconds, 2-hourly check finishes inside the window); security review of secrets, logs and bot; guardrail audit against CLAUDE.md; language test runs read by a native speaker; full-day test on the test DC with a sleep and a crash; owner beta on one account and one destination switched live.
 - **Acceptance:** all targets met; no open critical or high bug; owner signs off.
 
 ---
