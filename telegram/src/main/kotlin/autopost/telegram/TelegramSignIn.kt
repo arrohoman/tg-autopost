@@ -50,7 +50,7 @@ sealed interface SignInError {
  * does not create Telegram accounts or buy anything (guardrail 9).
  */
 class TelegramSignIn(
-    private val client: TdClient,
+    internal val client: TdClient,
     private val config: TdlibConfig,
     private val scope: CoroutineScope,
     private val log: Logger,

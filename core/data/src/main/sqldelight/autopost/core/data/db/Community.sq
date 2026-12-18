@@ -21,3 +21,27 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 
 selectByChatId:
 SELECT * FROM community WHERE chat_id = ?;
+
+selectById:
+SELECT * FROM community WHERE id = ?;
+
+selectAll:
+SELECT * FROM community ORDER BY account_id, title COLLATE NOCASE;
+
+selectByAccount:
+SELECT * FROM community WHERE account_id = ? ORDER BY title COLLATE NOCASE;
+
+lastInsertedId:
+SELECT last_insert_rowid();
+
+updateInfo:
+UPDATE community SET title = ?, username = ?, kind = ?, updated_at_ms = ? WHERE id = ?;
+
+moveChat:
+UPDATE community SET chat_id = ?, kind = ?, updated_at_ms = ? WHERE id = ?;
+
+setStage:
+UPDATE community SET stage = ?, updated_at_ms = ? WHERE id = ?;
+
+setTimeZone:
+UPDATE community SET time_zone = ?, updated_at_ms = ? WHERE id = ?;

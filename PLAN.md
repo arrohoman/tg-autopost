@@ -128,6 +128,19 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
 - **Modules:** `core/domain` (rules engine), `core/data`, `app-desktop`.
 - **Acceptance:** a destination without a permission record can never be planned; a value above a ceiling saves as the ceiling; an expired review date pauses the destination.
 - **Tests:** property tests for the rules engine (result is never looser than any input rule or ceiling); time zone and daylight-saving tests.
+- **Done (2026-12-18, built on Opus 5.5).**
+  - [x] Communities list: each signed-in account's groups and channels read from Telegram on one press (main and archived lists, read only), matched by chat ID; a chat kept for another account stays with it (guardrail 4); a group the account left is paused, never deleted; a partial read never marks anything as left; a flood wait stops the read
+  - [x] Supergroup upgrade moves the record, its permission records and its rules to the new chat
+  - [x] Permission records: who agreed, when, proof, what content, how often (the admin's word as structured terms) and a review date within a year; a change is a new version; records and terms can be neither edited nor deleted (database triggers)
+  - [x] Stages Found, Joined, Permission asked, Posting, Rules ban ads, Not allowed, No reply as a table with a test per move; Posting only with a valid record; after a "no" the app never asks again
+  - [x] Destination pauses: a new destination starts paused (waiting for permission) and in dry run; only a person resumes, and only with a valid record, at Posting, while still a member; an expired review date pauses it (at start and every hour)
+  - [x] Rules engine and Rules tab: frequency, gap, post types, hours and days in the destination's own time zone, languages, products, links, approval mode, posting mode, typing; presets with the destination's own values on top; the admin's word locks its fields; ceilings (one post a day per group unless the admin allowed more); a value above a ceiling is saved as the ceiling
+  - [x] `Defaults.kt` with the confirmed starting values, copied into each new destination
+  - [x] Schema v4 (`migrations/3.sqm`); migrations from v1, v2 and v3 give exactly the schema of a new database
+  - [x] Acceptance: a destination without a permission record is never planned (property test over every other input, and end to end through the database); a value above a ceiling is saved as the ceiling; an expired review date pauses the destination
+  - [x] Tests: property tests (3,000 random cases each: never looser than the ceilings, the admin's word or the chosen values the admin's word leaves open; strictest is order-free; what is saved never passes a ceiling); time zone and daylight-saving tests (London and New York changes, windows past midnight, the PC's own zone changed during the test); stage table; repository; joined-chats reader; service
+  - Design decision for the owner: where the admin's word covers a field, the admin's value is used (still within the ceilings), so an admin's "two a day" is not cut back to the default one. The property test found the first version doing that.
+  - Not covered yet: the planner that uses the gate is Sprint 10; the Settings screen to change the defaults is Sprint 8 (until then the defaults are the confirmed values); the Communities screens have not been looked at on screen.
 
 ---
 

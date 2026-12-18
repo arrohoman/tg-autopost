@@ -1,0 +1,84 @@
+-- Schema v4 (migrations/3.sqm): destination pauses and membership, rule presets, and the admin's word that comes with
+-- a permission record. Terms are kept like the record itself: never edited, never deleted.
+CREATE TABLE community_pause (
+    community_id INTEGER NOT NULL PRIMARY KEY REFERENCES community(id),
+    reason TEXT NOT NULL CHECK (reason IN ('AWAITING_PERMISSION', 'OWNER', 'REVIEW_DUE', 'NOT_ALLOWED', 'NOT_A_MEMBER')),
+    paused_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE community_membership (
+    community_id INTEGER NOT NULL PRIMARY KEY REFERENCES community(id),
+    is_member INTEGER NOT NULL CHECK (is_member IN (0, 1)),
+    checked_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE rule_preset (
+    name TEXT NOT NULL PRIMARY KEY,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE community_preset (
+    community_id INTEGER NOT NULL PRIMARY KEY REFERENCES community(id),
+    preset_name TEXT NOT NULL REFERENCES rule_preset(name)
+);
+
+CREATE TABLE permission_term (
+    permission_id INTEGER NOT NULL REFERENCES permission(id),
+    rule_key TEXT NOT NULL,
+    rule_value TEXT NOT NULL,
+    PRIMARY KEY (permission_id, rule_key)
+);
+
+CREATE TRIGGER permission_term_no_update BEFORE UPDATE ON permission_term
+BEGIN
+    SELECT RAISE(ABORT, 'permission terms are kept with their record; add a new version instead');
+END;
+
+CREATE TRIGGER permission_term_no_delete BEFORE DELETE ON permission_term
+BEGIN
+    SELECT RAISE(ABORT, 'permission terms are kept with their record; add a new version instead');
+END;
+
+CREATE TRIGGER permission_no_delete BEFORE DELETE ON permission
+BEGIN
+    SELECT RAISE(ABORT, 'permission records are kept; add a new version instead');
+END;
+
+pauseFor:
+SELECT reason, paused_at_ms FROM community_pause WHERE community_id = ?;
+
+pause:
+INSERT INTO community_pause (community_id, reason, paused_at_ms) VALUES (?, ?, ?)
+ON CONFLICT(community_id) DO UPDATE SET reason = excluded.reason, paused_at_ms = excluded.paused_at_ms;
+
+resume:
+DELETE FROM community_pause WHERE community_id = ?;
+
+membershipFor:
+SELECT is_member FROM community_membership WHERE community_id = ?;
+
+setMembership:
+INSERT INTO community_membership (community_id, is_member, checked_at_ms) VALUES (?, ?, ?)
+ON CONFLICT(community_id) DO UPDATE SET is_member = excluded.is_member, checked_at_ms = excluded.checked_at_ms;
+
+addPreset:
+INSERT OR IGNORE INTO rule_preset (name, created_at_ms) VALUES (?, ?);
+
+presets:
+SELECT name FROM rule_preset ORDER BY name COLLATE NOCASE;
+
+presetFor:
+SELECT preset_name FROM community_preset WHERE community_id = ?;
+
+setPreset:
+INSERT INTO community_preset (community_id, preset_name) VALUES (?, ?)
+ON CONFLICT(community_id) DO UPDATE SET preset_name = excluded.preset_name;
+
+clearPreset:
+DELETE FROM community_preset WHERE community_id = ?;
+
+addTerm:
+INSERT INTO permission_term (permission_id, rule_key, rule_value) VALUES (?, ?, ?);
+
+termsFor:
+SELECT rule_key, rule_value FROM permission_term WHERE permission_id = ?;

@@ -2,9 +2,13 @@ package autopost.desktop
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -49,22 +53,7 @@ fun main(args: Array<String>) {
     when (val role = SingleInstance.acquire(baseDir) { activations.tryEmit(Unit) }) {
         // The first copy has been asked to come forward; this copy just ends.
         is InstanceRole.Secondary -> return
-        is InstanceRole.Primary -> role.use {
-            val paths = AppPaths(baseDir)
-            val startup = startUp(paths, Clock.systemUTC(), platformProtector())
-            val services = (startup as? StartupResult.Ready)?.services
-            services?.let { installCrashLogging(it) }
-            val telegram = services?.let {
-                TelegramService(profile, paths.telegram, it, appVersion())
-                    .also { t -> t.resumeSignedInAccounts() }
-            }
-            try {
-                runApp(AppLaunch(profile, dryRunForced, startup, paths, telegram), activations.asSharedFlow()) { activations.tryEmit(Unit) }
-            } finally {
-                telegram?.close()
-                services?.close()
-            }
-        }
+        is InstanceRole.Primary -> role.use { runPrimary(profile, dryRunForced, AppPaths(baseDir), activations) }
     }
 }
 
@@ -111,6 +100,29 @@ private fun tdlibSelfCheck(): Boolean {
     return reply.contains("\"${autopost.telegram.TdlibPin.VERSION}\"")
 }
 
+/** This copy holds the single-instance lock: start the services, show the window, and shut everything down after. */
+private fun runPrimary(profile: BuildProfile, dryRunForced: Boolean, paths: AppPaths, activations: MutableSharedFlow<Unit>) {
+    val startup = startUp(paths, Clock.systemUTC(), platformProtector())
+    val services = (startup as? StartupResult.Ready)?.services
+    services?.let { installCrashLogging(it) }
+    val telegram = services?.let { TelegramService(profile, paths.telegram, it, appVersion()).also { t -> t.resumeSignedInAccounts() } }
+    val communities = if (services != null &&
+        telegram != null
+    ) {
+        CommunityService(services, telegram).also { it.watchReviewDates() }
+    } else {
+        null
+    }
+    try {
+        runApp(AppLaunch(profile, dryRunForced, startup, paths, telegram, communities), activations.asSharedFlow()) {
+            activations.tryEmit(Unit)
+        }
+    } finally {
+        telegram?.close()
+        services?.close()
+    }
+}
+
 private fun installCrashLogging(services: AppServices) {
     val crashLog = services.logs.logger(LogChannel.APP, "crash")
     val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -127,7 +139,10 @@ private class AppLaunch(
     val startup: StartupResult,
     val paths: AppPaths,
     val telegram: TelegramService?,
+    val communities: CommunityService?,
 )
+
+private enum class HomeTab { ACCOUNTS, COMMUNITIES }
 
 private fun runApp(launch: AppLaunch, activations: SharedFlow<Unit>, requestFocus: () -> Unit) {
     val profile = launch.profile
@@ -172,6 +187,7 @@ private fun runApp(launch: AppLaunch, activations: SharedFlow<Unit>, requestFocu
                         dryRunForced = launch.dryRunForced,
                         services = services,
                         telegram = launch.telegram,
+                        communities = launch.communities,
                         pinSet = pinSet,
                         onPinSaved = { pinSet = true },
                     )
@@ -187,15 +203,17 @@ private fun HomeScreen(
     dryRunForced: Boolean,
     services: AppServices,
     telegram: TelegramService?,
+    communities: CommunityService?,
     pinSet: Boolean,
     onPinSaved: () -> Unit,
 ) {
     var showPinDialog by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var tab by remember { mutableStateOf(HomeTab.ACCOUNTS) }
     Column(modifier = Modifier.fillMaxSize()) {
         if (dryRunForced) DryRunBanner(profile)
         Column(
-            modifier = Modifier.padding(24.dp),
+            modifier = Modifier.padding(24.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(Strings["home.heading"], style = MaterialTheme.typography.headlineSmall)
@@ -204,7 +222,21 @@ private fun HomeScreen(
                 Text(if (pinSet) Strings["pin.change"] else Strings["pin.set"])
             }
             notice?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-            telegram?.let { AccountsSection(it) }
+            if (telegram != null && communities != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HomeTab.entries.forEach { t ->
+                        if (t == tab) {
+                            Button(onClick = {}) { Text(Strings["tabs.${t.name.lowercase()}"]) }
+                        } else {
+                            OutlinedButton(onClick = { tab = t }) { Text(Strings["tabs.${t.name.lowercase()}"]) }
+                        }
+                    }
+                }
+                when (tab) {
+                    HomeTab.ACCOUNTS -> AccountsSection(telegram)
+                    HomeTab.COMMUNITIES -> CommunitiesSection(communities, telegram)
+                }
+            }
         }
     }
     if (showPinDialog) {

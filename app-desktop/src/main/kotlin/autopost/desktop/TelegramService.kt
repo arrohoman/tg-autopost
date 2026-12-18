@@ -143,6 +143,10 @@ class TelegramService(
     /** Removes every account, for uninstalling. Goes on past a failure; the result says what happened to each. */
     suspend fun removeAllAccounts(allowWithoutLogout: Boolean): Map<Long, RemoveResult> = remover.removeAll(allowWithoutLogout)
 
+    /** The account's live, signed-in session, if it has one. Never starts a client. */
+    fun readySession(accountId: Long): TelegramSignIn? =
+        sessions[accountId]?.takeUnless { it.disposed }?.takeIf { it.view.value.state.step == SignInStep.READY }
+
     /** The account's live sign-in, or a new one on a fresh client. Refused while the account is being removed. */
     fun signIn(accountId: Long): Outcome<TelegramSignIn, SignInStartProblem> = openSession(accountId, forRemoval = false)
 
@@ -199,15 +203,15 @@ class TelegramService(
     /** Reconnects accounts that were signed in, so a session ended elsewhere is noticed at start. */
     fun resumeSignedInAccounts() {
         if (!apiKeys.saved()) return
-        accounts.all().filter { it.status == AccountAuthStatus.READY.name && !hasConflict(it.id) }.forEach { account ->
+        // A duplicate or wrong-account slot is not reconnected at start: it stays stopped until it is removed.
+        val conflicting = health.cards().filter {
+            it.pause?.reason?.let(PauseTransitions::isAccountConflict) == true
+        }.map { it.account.id }.toSet()
+        accounts.all().filter { it.status == AccountAuthStatus.READY.name && it.id !in conflicting }.forEach { account ->
             val result = signIn(account.id)
             if (result is Outcome.Err) log.warn("Could not resume account ${account.id}: ${result.error}")
         }
     }
-
-    /** A duplicate or wrong-account slot is not reconnected at start: it stays stopped until it is removed. */
-    private fun hasConflict(accountId: Long): Boolean =
-        health.card(accountId).pause?.reason?.let(PauseTransitions::isAccountConflict) == true
 
     suspend fun signOut(accountId: Long) {
         sessions[accountId]?.logOut()

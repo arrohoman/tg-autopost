@@ -26,3 +26,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 latestForCommunity:
 SELECT * FROM permission WHERE community_id = ? ORDER BY version DESC LIMIT 1;
+
+lastInsertedId:
+SELECT last_insert_rowid();
+
+allForCommunity:
+SELECT * FROM permission WHERE community_id = ? ORDER BY version DESC;

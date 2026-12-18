@@ -14,3 +14,15 @@ CREATE INDEX rule_community ON rule(community_id);
 
 insert:
 INSERT INTO rule (community_id, preset_name, rule_key, rule_value, locked_by_admin, created_at_ms) VALUES (?, ?, ?, ?, ?, ?);
+
+forCommunity:
+SELECT rule_key, rule_value FROM rule WHERE community_id = ?;
+
+forPreset:
+SELECT rule_key, rule_value FROM rule WHERE preset_name = ?;
+
+deleteForCommunity:
+DELETE FROM rule WHERE community_id = ?;
+
+deleteForPreset:
+DELETE FROM rule WHERE preset_name = ?;

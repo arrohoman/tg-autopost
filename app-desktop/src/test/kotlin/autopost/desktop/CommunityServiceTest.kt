@@ -1,0 +1,118 @@
+package autopost.desktop
+
+import autopost.core.domain.AccountAuthStatus
+import autopost.core.domain.BuildProfile
+import autopost.core.domain.DestinationPauseReason
+import autopost.core.domain.Outcome
+import autopost.core.domain.PermissionRecord
+import autopost.core.domain.PermissionStatus
+import autopost.core.domain.RuleSet
+import autopost.testing.FakeClock
+import autopost.testing.TestProtector
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import java.time.Duration
+import java.time.ZoneId
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+
+class CommunityServiceTest {
+    @TempDir
+    lateinit var dir: Path
+
+    private val engine = ScriptedEngine()
+    private val clock = FakeClock()
+    private lateinit var services: AppServices
+    private lateinit var telegram: TelegramService
+
+    private fun setUp(): CommunityService {
+        services = (startUp(AppPaths(dir), clock, TestProtector()) as StartupResult.Ready).services
+        telegram = TelegramService(BuildProfile.DEV, AppPaths(dir).telegram, services, "0.0.1", { Outcome.Ok(engine) })
+        telegram.apiKeys.save("12345", "0123456789abcdef0123456789abcdef")
+        return CommunityService(services, telegram)
+    }
+
+    @AfterTest
+    fun tearDown() {
+        if (::telegram.isInitialized) telegram.close()
+        if (::services.isInitialized) services.close()
+    }
+
+    private suspend fun signedInAccount(): Long {
+        val id = (telegram.addAccount() as Outcome.Ok).value.id
+        telegram.signIn(id)
+        withTimeout(10_000) { telegram.cards.first { list -> list.any { it.account.status == AccountAuthStatus.READY.name } } }
+        withTimeout(10_000) { while (telegram.readySession(id) == null) kotlinx.coroutines.delay(20) }
+        return id
+    }
+
+    @Test
+    fun `refresh reads the account's groups, and each starts paused, waiting for permission`(): Unit = runBlocking {
+        val communities = setUp()
+        val account = signedInAccount()
+        engine.groups = mapOf(-1001L to ("Gamers" to "gamers"), -1002L to ("Deals" to null))
+
+        val report = (communities.refresh(account) as Outcome.Ok).value
+        assertEquals(2, report.added)
+        val list = communities.destinations.value
+        assertEquals(setOf("Gamers", "Deals"), list.map { it.title }.toSet())
+        assertTrue(list.all { it.pause?.reason == DestinationPauseReason.AWAITING_PERMISSION && it.dryRun })
+        // Reading the list a second time adds nothing.
+        assertEquals(0, (communities.refresh(account) as Outcome.Ok).value.added)
+        // The PC's zone was taken once, as a setting, for new destinations.
+        assertEquals(ZoneId.systemDefault().id, services.settings.get("defaults.time_zone"))
+        assertEquals(ZoneId.systemDefault(), list.first().timeZone)
+    }
+
+    @Test
+    fun `an account that is not signed in reads nothing`(): Unit = runBlocking {
+        val communities = setUp()
+        val id = (telegram.addAccount() as Outcome.Ok).value.id
+        assertEquals(Outcome.Err(RefreshProblem.NotSignedIn), communities.refresh(id))
+        assertTrue(engine.requests.isEmpty())
+    }
+
+    @Test
+    fun `a destination's time zone must be a real zone name`(): Unit = runBlocking {
+        val communities = setUp()
+        val account = signedInAccount()
+        engine.groups = mapOf(-1001L to ("Gamers" to "gamers"))
+        communities.refresh(account)
+        val id = communities.destinations.value.single().id
+        assertFalse(communities.setTimeZone(id, "Dhaka"))
+        assertTrue(communities.setTimeZone(id, "Asia/Dhaka"))
+        assertEquals(ZoneId.of("Asia/Dhaka"), communities.destinations.value.single().timeZone)
+    }
+
+    @Test
+    fun `the review watch pauses a destination whose review date passed`(): Unit = runBlocking {
+        val communities = setUp()
+        val account = signedInAccount()
+        engine.groups = mapOf(-1001L to ("Gamers" to "gamers"))
+        communities.refresh(account)
+        val id = communities.destinations.value.single().id
+        val record = PermissionRecord(
+            PermissionStatus.ALLOWED,
+            "@admin",
+            clock.instant().minusSeconds(60),
+            "message",
+            "gift cards",
+            clock.instant().plus(Duration.ofDays(1)),
+            RuleSet(maxPostsPerWeek = 2),
+        )
+        assertIs<Outcome.Ok<*>>(communities.recordPermission(id, record))
+        communities.resume(id)
+        assertEquals(null, communities.destinations.value.single().pause)
+
+        clock.advance(Duration.ofDays(2))
+        communities.watchReviewDates()
+        withTimeout(10_000) { communities.destinations.first { list -> list.single().pause?.reason == DestinationPauseReason.REVIEW_DUE } }
+    }
+}

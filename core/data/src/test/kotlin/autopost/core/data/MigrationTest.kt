@@ -45,8 +45,8 @@ class MigrationTest {
         db.use {
             val report = checkNotNull(it.migration)
             assertEquals(1L, report.from)
-            assertEquals(3L, report.to)
-            assertEquals(3L, EncryptedDatabase.userVersion(it.driver))
+            assertEquals(4L, report.to)
+            assertEquals(4L, EncryptedDatabase.userVersion(it.driver))
             assertEquals(listOf("v1.row"), AuditLog(it.database, clock).recent().map { e -> e.action })
             assertEquals("5", it.database.settingsQueries.get("join.daily_limit").executeAsOne())
             assertFalse(PinLock(it.database, clock, AuditLog(it.database, clock), iterations = 1_000).isPinSet())
@@ -85,7 +85,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(2L, report.from)
-            assertEquals(3L, report.to)
+            assertEquals(4L, report.to)
             assertEquals("autopost-v2-20261218T100000Z.db", report.backup.fileName.toString())
             assertEquals(listOf("Old account"), db.database.accountQueries.selectActive().executeAsList().map { it.label })
             assertEquals(
@@ -107,14 +107,18 @@ class MigrationTest {
         makeOld(migrated, key)
         val migratedFromV2 = files(dir.resolve("m2"))
         makeOld(migratedFromV2, key, version = 2)
+        val migratedFromV3 = files(dir.resolve("m3"))
+        makeOld(migratedFromV3, key, version = 3)
         val fresh = files(dir.resolve("f"))
 
         fun schemaOf(f: DatabaseFiles): List<String> = openOk(f, key, clock).use { db ->
             db.driver.queryStrings("SELECT type || ' ' || name || ' ' || sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name")
-                .map { it.replace(Regex("\\s+"), " ").trim() }
+                // Comments are not schema: a fresh database keeps the ones inside a CREATE TABLE, a migrated one may not.
+                .map { it.replace(Regex("--[^\\n]*"), " ").replace(Regex("\\s+"), " ").trim() }
         }
         val expected = schemaOf(fresh)
         assertEquals(expected, schemaOf(migrated))
         assertEquals(expected, schemaOf(migratedFromV2))
+        assertEquals(expected, schemaOf(migratedFromV3))
     }
 }

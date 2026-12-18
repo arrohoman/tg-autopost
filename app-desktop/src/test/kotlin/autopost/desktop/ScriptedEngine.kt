@@ -34,6 +34,9 @@ internal class ScriptedEngine : TdJsonEngine {
     /** The state a client reaches after its parameters: ready for a saved session, or waiting for a phone number. */
     @Volatile var afterParameters: String = "authorizationStateReady"
 
+    /** Groups every client is a member of: chat id to title and username. Read by loadChats, getChats, getChat, getSupergroup. */
+    @Volatile var groups: Map<Long, Pair<String, String?>> = emptyMap()
+
     /** Which Telegram user a client turns out to be (answer to getMe). */
     @Volatile var userIdFor: (clientId: Int) -> Long = { 9000L + it }
     private val parametersSet = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
@@ -47,18 +50,44 @@ internal class ScriptedEngine : TdJsonEngine {
         requests += clientId to request
         val req = Json.parseToJsonElement(request).jsonObject
         val type = req["@type"]!!.jsonPrimitive.content
-        out.put(reply(clientId, type, req["@extra"]!!.jsonPrimitive.content))
+        out.put(reply(clientId, type, req["@extra"]!!.jsonPrimitive.content, req))
         if (started.add(clientId)) auth(clientId, "authorizationStateWaitTdlibParameters")
         changeState(clientId, type)
     }
 
-    private fun reply(clientId: Int, type: String, extra: String): String = when {
+    private fun reply(clientId: Int, type: String, extra: String, req: kotlinx.serialization.json.JsonObject): String = when {
         // As in real TDLib, almost nothing works until the parameters are set.
         type !in BEFORE_PARAMETERS && clientId !in parametersSet ->
             error(clientId, extra, "Initialization parameters are needed: call setTdlibParameters first")
         type == "setTdlibParameters" && parametersFail -> error(clientId, extra, "Wrong database encryption key")
         type == "getMe" -> """{"@type":"user","id":${userIdFor(clientId)},"@extra":"$extra","@client_id":$clientId}"""
-        else -> """{"@type":"ok","@extra":"$extra","@client_id":$clientId}"""
+        else -> chatReply(clientId, type, extra, req) ?: """{"@type":"ok","@extra":"$extra","@client_id":$clientId}"""
+    }
+
+    /** Just enough of TDLib's chat list for the Communities refresh. */
+    private fun chatReply(clientId: Int, type: String, extra: String, req: kotlinx.serialization.json.JsonObject): String? {
+        val tail = ""","@extra":"$extra","@client_id":$clientId}"""
+        return when (type) {
+            "loadChats" -> error(clientId, extra, "Not Found", code = 404)
+            "getChats" -> {
+                val main = req["chat_list"]!!.jsonObject["@type"]!!.jsonPrimitive.content == "chatListMain"
+                val ids = if (main) groups.keys.joinToString(",") else ""
+                """{"@type":"chats","chat_ids":[$ids]$tail"""
+            }
+            "getChat" -> {
+                val id = req["chat_id"]!!.jsonPrimitive.content.toLong()
+                val title = groups[id]?.first ?: return error(clientId, extra, "Chat not found")
+                val type = """{"@type":"chatTypeSupergroup","supergroup_id":${-id},"is_channel":false}"""
+                """{"@type":"chat","id":$id,"title":"$title","type":$type$tail"""
+            }
+            "getSupergroup" -> {
+                val chatId = -req["supergroup_id"]!!.jsonPrimitive.content.toLong()
+                val username = groups[chatId]?.second
+                val names = username?.let { "\"$it\"" }.orEmpty()
+                """{"@type":"supergroup","status":{"@type":"chatMemberStatusMember"},"usernames":{"active_usernames":[$names]}$tail"""
+            }
+            else -> null
+        }
     }
 
     private fun changeState(clientId: Int, type: String) {
@@ -91,8 +120,8 @@ internal class ScriptedEngine : TdJsonEngine {
 
     override fun setLogSink(maxVerbosity: Int, sink: (verbosity: Int, message: String) -> Unit) = Unit
 
-    private fun error(clientId: Int, extra: String, message: String) =
-        """{"@type":"error","code":400,"message":"$message","@extra":"$extra","@client_id":$clientId}"""
+    private fun error(clientId: Int, extra: String, message: String, code: Int = 400) =
+        """{"@type":"error","code":$code,"message":"$message","@extra":"$extra","@client_id":$clientId}"""
 
     private companion object {
         val BEFORE_PARAMETERS = setOf("getOption", "setTdlibParameters", "close")

@@ -1,0 +1,44 @@
+-- v3 -> v4: destination pauses and membership, presets, permission terms.
+CREATE TABLE community_pause (
+    community_id INTEGER NOT NULL PRIMARY KEY REFERENCES community(id),
+    reason TEXT NOT NULL CHECK (reason IN ('AWAITING_PERMISSION', 'OWNER', 'REVIEW_DUE', 'NOT_ALLOWED', 'NOT_A_MEMBER')),
+    paused_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE community_membership (
+    community_id INTEGER NOT NULL PRIMARY KEY REFERENCES community(id),
+    is_member INTEGER NOT NULL CHECK (is_member IN (0, 1)),
+    checked_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE rule_preset (
+    name TEXT NOT NULL PRIMARY KEY,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE community_preset (
+    community_id INTEGER NOT NULL PRIMARY KEY REFERENCES community(id),
+    preset_name TEXT NOT NULL REFERENCES rule_preset(name)
+);
+
+CREATE TABLE permission_term (
+    permission_id INTEGER NOT NULL REFERENCES permission(id),
+    rule_key TEXT NOT NULL,
+    rule_value TEXT NOT NULL,
+    PRIMARY KEY (permission_id, rule_key)
+);
+
+CREATE TRIGGER permission_term_no_update BEFORE UPDATE ON permission_term
+BEGIN
+    SELECT RAISE(ABORT, 'permission terms are kept with their record; add a new version instead');
+END;
+
+CREATE TRIGGER permission_term_no_delete BEFORE DELETE ON permission_term
+BEGIN
+    SELECT RAISE(ABORT, 'permission terms are kept with their record; add a new version instead');
+END;
+
+CREATE TRIGGER permission_no_delete BEFORE DELETE ON permission
+BEGIN
+    SELECT RAISE(ABORT, 'permission records are kept; add a new version instead');
+END;

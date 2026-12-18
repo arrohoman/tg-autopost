@@ -1,0 +1,146 @@
+package autopost.desktop
+
+import autopost.core.data.DestinationRulesView
+import autopost.core.data.DestinationView
+import autopost.core.data.NewDestinationDefaults
+import autopost.core.data.PermissionSaveError
+import autopost.core.data.SyncReport
+import autopost.core.domain.CommunityKind
+import autopost.core.domain.CommunityStage
+import autopost.core.domain.Defaults
+import autopost.core.domain.DestinationResume
+import autopost.core.domain.Outcome
+import autopost.core.domain.PermissionRecord
+import autopost.core.domain.RuleSet
+import autopost.core.domain.RulesToSave
+import autopost.core.domain.StageMove
+import autopost.telegram.ChatsError
+import autopost.telegram.joinedChats
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.DateTimeException
+import java.time.ZoneId
+
+sealed interface RefreshProblem {
+    data object NotSignedIn : RefreshProblem
+
+    /** Telegram asked to wait this long. Nothing retries by itself (CLAUDE.md guardrail 3). */
+    data class FloodWait(val seconds: Int) : RefreshProblem
+
+    data class Telegram(val message: String) : RefreshProblem
+}
+
+/**
+ * The Communities screen's side: reads an account's groups on one press, keeps destinations, permission records,
+ * stages, pauses and rules, and pauses every destination whose permission review date has passed.
+ */
+@Suppress("TooManyFunctions") // One function per action the screen offers.
+class CommunityService(private val services: AppServices, private val telegram: TelegramService) {
+    private val repo = services.destinations
+    private val log = services.logs.logger(autopost.core.logging.LogChannel.APP, "communities")
+    private val _destinations = MutableStateFlow(repo.list())
+    val destinations: StateFlow<List<DestinationView>> = _destinations.asStateFlow()
+
+    /** Reads the account's groups and channels from Telegram once, and brings the list in line. */
+    suspend fun refresh(accountId: Long): Outcome<SyncReport, RefreshProblem> = withContext(services.io) {
+        val session = telegram.readySession(accountId) ?: return@withContext Outcome.Err(RefreshProblem.NotSignedIn)
+        val knownBasic = repo.list(accountId).filter { it.kind == CommunityKind.BASIC_GROUP }.map { it.chatId }
+        when (val read = session.joinedChats(knownBasic)) {
+            is Outcome.Err -> Outcome.Err(problemOf(read.error)).also {
+                log.warn("Group list not read for account $accountId: ${read.error}")
+            }
+            is Outcome.Ok -> {
+                val report = repo.sync(
+                    accountId,
+                    read.value.chats,
+                    read.value.complete,
+                    NewDestinationDefaults(Defaults.NEW_DESTINATION_RULES, defaultZone()),
+                    LOCAL_USER,
+                )
+                refreshList()
+                Outcome.Ok(report)
+            }
+        }
+    }
+
+    /** Pauses destinations past their review date now, then once an hour while the app runs. */
+    fun watchReviewDates() {
+        services.scope.launch {
+            while (isActive) {
+                val paused = repo.pauseReviewsDue(actor = "app")
+                if (paused > 0) {
+                    log.info("$paused destinations paused: permission review date passed")
+                    refreshList()
+                }
+                delay(REVIEW_CHECK_MS)
+            }
+        }
+    }
+
+    fun recordPermission(id: Long, record: PermissionRecord): Outcome<Unit, PermissionSaveError> =
+        repo.recordPermission(id, record, LOCAL_USER).also { refreshList() }
+
+    fun latestPermission(id: Long): PermissionRecord? = repo.latestPermission(id)
+
+    fun setStage(id: Long, stage: CommunityStage): StageMove = repo.setStage(id, stage, LOCAL_USER).also { refreshList() }
+
+    fun pause(id: Long) = repo.pause(id, LOCAL_USER).also { refreshList() }
+
+    fun resume(id: Long): DestinationResume = repo.resume(id, LOCAL_USER).also { refreshList() }
+
+    fun rules(id: Long): DestinationRulesView? = repo.rules(id)
+
+    fun saveRules(id: Long, own: RuleSet): RulesToSave? = repo.saveOwnRules(id, own, LOCAL_USER).also { refreshList() }
+
+    fun presets(): Map<String, RuleSet> = repo.presets()
+
+    fun savePreset(name: String, rules: RuleSet): RulesToSave = repo.savePreset(name, rules, LOCAL_USER)
+
+    fun usePreset(id: Long, name: String?, clearOwn: Boolean) = repo.usePreset(id, name, clearOwn, LOCAL_USER).also { refreshList() }
+
+    /** False when [zone] is not a time zone name such as Asia/Dhaka. */
+    fun setTimeZone(id: Long, zone: String): Boolean {
+        val parsed = parseZone(zone) ?: return false
+        repo.setTimeZone(id, parsed, LOCAL_USER)
+        refreshList()
+        return true
+    }
+
+    /**
+     * The time zone new destinations start with. Taken from the PC once, when the first group arrives, and kept as a
+     * setting from then on; each destination can then be set to its own zone. Logic never reads the PC's zone again.
+     */
+    fun defaultZone(): ZoneId {
+        services.settings.get(ZONE_SETTING)?.let { stored -> parseZone(stored)?.let { return it } }
+        val captured = ZoneId.systemDefault()
+        services.settings.set(ZONE_SETTING, captured.id, actor = "first-run")
+        return captured
+    }
+
+    private fun refreshList() {
+        _destinations.value = repo.list()
+    }
+
+    private fun problemOf(error: ChatsError): RefreshProblem = when (error) {
+        ChatsError.NotSignedIn -> RefreshProblem.NotSignedIn
+        is ChatsError.FloodWait -> RefreshProblem.FloodWait(error.seconds)
+        is ChatsError.Telegram -> RefreshProblem.Telegram(error.message)
+    }
+
+    private fun parseZone(text: String): ZoneId? = try {
+        ZoneId.of(text.trim())
+    } catch (_: DateTimeException) {
+        null
+    }
+
+    private companion object {
+        const val LOCAL_USER = "local-user"
+        const val ZONE_SETTING = "defaults.time_zone"
+        const val REVIEW_CHECK_MS = 60L * 60 * 1000
+    }
+}

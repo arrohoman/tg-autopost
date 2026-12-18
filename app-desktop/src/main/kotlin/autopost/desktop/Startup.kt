@@ -5,9 +5,11 @@ import autopost.core.data.AccountRepository
 import autopost.core.data.AuditLog
 import autopost.core.data.DatabaseError
 import autopost.core.data.DatabaseFiles
+import autopost.core.data.DestinationRepository
 import autopost.core.data.EncryptedDatabase
 import autopost.core.data.OpenDatabase
 import autopost.core.data.PinLock
+import autopost.core.data.SettingsRepository
 import autopost.core.domain.Outcome
 import autopost.core.logging.LogChannel
 import autopost.core.logging.Logger
@@ -47,6 +49,8 @@ class AppServices(
     val pinLock: PinLock = PinLock(db.database, clock, audit)
     val accounts: AccountRepository = AccountRepository(db.database, clock, audit)
     val health: AccountHealthRepository = AccountHealthRepository(db.database, accounts, clock, audit)
+    val destinations: DestinationRepository = DestinationRepository(db.database, clock, audit)
+    val settings: SettingsRepository = SettingsRepository(db.database, clock, audit)
 
     /** For work that outlives a screen, such as TDLib sessions. Cancelled on close. */
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + io)
