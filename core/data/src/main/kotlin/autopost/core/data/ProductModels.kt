@@ -23,6 +23,8 @@ data class CatalogSource(
     val etag: String?,
     val lastModified: String?,
     val lastRunAt: Instant?,
+    /** Telegram told this account to wait; its channel is not read before this moment (guardrail 3). */
+    val blockedUntil: Instant? = null,
 )
 
 data class CatalogProduct(
@@ -112,7 +114,13 @@ sealed interface IngestResult {
     data class Updated(val productId: Long, val applied: CheckApplied) : IngestResult
 }
 
-enum class PriceConfirmError { NO_PRICE_WAITING, NO_SUCH_PRODUCT }
+enum class PriceConfirmError {
+    NO_PRICE_WAITING,
+    NO_SUCH_PRODUCT,
+
+    /** The price waiting is no longer the one the person was shown. They must look again. */
+    CHANGED,
+}
 
 /** A channel post we have read, so edits, deletions and repeats are noticed. */
 data class TrackedMessage(val messageId: Long, val productId: Long?, val textHash: String, val deleted: Boolean)

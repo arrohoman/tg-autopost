@@ -12,6 +12,7 @@ CREATE TABLE product_source (
     last_modified TEXT,
     created_at_ms INTEGER NOT NULL,
     last_run_ms INTEGER,
+    blocked_until_ms INTEGER,
     UNIQUE (kind, location)
 );
 

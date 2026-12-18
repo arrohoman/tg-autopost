@@ -36,6 +36,21 @@ class PriceTextTest {
     }
 
     @Test
+    fun `the price is the number next to the currency, not a pack size`() {
+        assertEquals(Money(499, "USD"), PriceText.parse("500 Diamonds - \$4.99"))
+        assertEquals(Money(99, "USD"), PriceText.parse("PUBG 60 UC for 0.99 USD"))
+        assertEquals(Money(350, "EUR"), PriceText.parse("Top up 500 coins, only €3,50!"))
+        assertEquals(Money(499, "USD"), PriceText.parse("\$4.99 (was \$4.99)"))
+    }
+
+    @Test
+    fun `unclear text is no price rather than a wrong one`() {
+        listOf("NEW 60 UC 5", "C\$ 12.99", "1.299 KWD", "\$4.99 or \$5.99", "60 UC and 500 coins", "Buy 2 get 1 free").forEach {
+            assertNull(PriceText.parse(it, "USD"), it)
+        }
+    }
+
+    @Test
     fun `it agrees with the Python helper on the shared examples`() {
         // Same table as helper-python/tests/test_prices.py, so both sides read one price the same way.
         assertEquals(129950L, PriceText.parse("\$1,299.50")?.minor)

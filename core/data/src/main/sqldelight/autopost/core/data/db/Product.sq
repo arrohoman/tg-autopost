@@ -12,6 +12,7 @@ CREATE TABLE product_source (
     last_modified TEXT,
     created_at_ms INTEGER NOT NULL,
     last_run_ms INTEGER,
+    blocked_until_ms INTEGER,
     UNIQUE (kind, location)
 );
 
@@ -107,6 +108,9 @@ UPDATE product_source SET enabled = ? WHERE id = ?;
 
 setSourceValidators:
 UPDATE product_source SET etag = ?, last_modified = ?, last_run_ms = ? WHERE id = ?;
+
+blockAccountReads:
+UPDATE product_source SET blocked_until_ms = ? WHERE account_id = ?;
 
 touchSourceRun:
 UPDATE product_source SET last_run_ms = ? WHERE id = ?;

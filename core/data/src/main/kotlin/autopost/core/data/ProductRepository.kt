@@ -156,12 +156,16 @@ class ProductRepository(private val db: AutopostDatabase, private val clock: Clo
         record(row.id, HistoryKind.PRICE_RELEASED, row.snapshot().copy(price = row.pendingPrice), why)
     }
 
-    /** One person confirms the price that was held. Roles are checked by the caller (Sprint 8). */
-    fun confirmPrice(productId: Long, actor: String): Outcome<Money, PriceConfirmError> = DbLock.run {
+    /**
+     * One person confirms the price that was held, the one they were shown ([expected]). If a newer price has replaced it
+     * since, nothing is confirmed. Roles are checked by the caller (Sprint 8).
+     */
+    fun confirmPrice(productId: Long, expected: Money, actor: String): Outcome<Money, PriceConfirmError> = DbLock.run {
         db.transactionWithResult {
             val row = q.productById(productId).executeAsOneOrNull()?.toProduct()
                 ?: return@transactionWithResult Outcome.Err(PriceConfirmError.NO_SUCH_PRODUCT)
             val pending = row.pendingPrice ?: return@transactionWithResult Outcome.Err(PriceConfirmError.NO_PRICE_WAITING)
+            if (pending != expected) return@transactionWithResult Outcome.Err(PriceConfirmError.CHANGED)
             val now = clock.instant().toEpochMilli()
             val offerHash = ProductHashes.offer(pending, row.inStock)
             q.updateOffer(pending.minor, pending.currency, row.inStock.toLong(), offerHash, now, productId)
@@ -205,7 +209,11 @@ class ProductRepository(private val db: AutopostDatabase, private val clock: Clo
     fun dueForFailedCheckAlert(): List<CatalogProduct> = DbLock.run {
         val now = clock.instant()
         q.allProducts().executeAsList().map { it.toProduct() }.filter {
-            it.state != ProductState.ARCHIVED && FailedCheckAlerts.isDue(it.lastGoodLoadAt, it.createdAt, it.lastAlertAt, now)
+            // Archived and delisted products, and those of a source the owner switched off, are not worth a daily alert.
+            it.state != ProductState.ARCHIVED &&
+                it.state != ProductState.DELISTED &&
+                q.sourceById(it.sourceId).executeAsOne().enabled == 1L &&
+                FailedCheckAlerts.isDue(it.lastGoodLoadAt, it.createdAt, it.lastAlertAt, now)
         }
     }
 

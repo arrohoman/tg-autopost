@@ -104,7 +104,7 @@ class ProcessHelper(
     override suspend fun call(job: String, args: JsonObject, timeout: Duration): Outcome<JsonObject, HelperError> {
         if (closed) return Outcome.Err(HelperError.Closed)
         val session = try {
-            session()
+            session() ?: return Outcome.Err(HelperError.Closed)
         } catch (e: IOException) {
             return Outcome.Err(HelperError.StartFailed(e.message.orEmpty()))
         }
@@ -112,6 +112,8 @@ class ProcessHelper(
         val waiter = CompletableDeferred<Outcome<JsonObject, HelperError>>()
         session.pending[id] = waiter
         try {
+            // The helper may have died between being picked and the waiter being registered; nobody would complete it then.
+            if (!session.alive) return Outcome.Err(HelperError.Crashed("the helper stopped"))
             val request = buildJsonObject {
                 put("id", id)
                 put("job", job)
@@ -134,8 +136,9 @@ class ProcessHelper(
         }
     }
 
-    private fun session(): Session = synchronized(startLock) {
-        current?.takeIf { it.alive } ?: start().also { current = it }
+    /** The running helper, a new one if it died, or null once the app is closing (checked under the same lock as close). */
+    private fun session(): Session? = synchronized(startLock) {
+        if (closed) null else current?.takeIf { it.alive } ?: start().also { current = it }
     }
 
     private fun start(): Session {
@@ -182,8 +185,11 @@ class ProcessHelper(
     }
 
     override fun close() {
-        closed = true
-        current?.let {
+        val running = synchronized(startLock) {
+            closed = true
+            current
+        }
+        running?.let {
             it.write("""{"id":"bye","job":"shutdown"}""")
             it.fail("the app is closing")
         }

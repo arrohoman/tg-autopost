@@ -82,19 +82,25 @@ class CheckRunner(
     private val monitor: FailedCheckMonitor? = null,
     private val log: (String) -> Unit = {},
 ) {
+    private val inFlight = ConcurrentHashMap.newKeySet<Long>()
+
     /** Checks one source now, within the site limits. A bug in one check never stops the others. */
     suspend fun runOne(source: CatalogSource): CheckReport {
         val check = checks[source.kind] ?: return CheckReport(failed = "no reader for this kind of source")
-        val report = try {
-            gate.run(source.host) { check.check(source) }
+        // One check of a source at a time: a slow site must not pile up runs behind itself.
+        if (!inFlight.add(source.id)) return CheckReport(failed = "the previous check of this source is still running")
+        return try {
+            val report = gate.run(source.host) { check.check(source) }
+            monitor?.tick()
+            report
         } catch (e: CancellationException) {
             throw e
         } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
             log("check of source ${source.id} failed: ${e::class.simpleName}")
             CheckReport(failed = "internal error: ${e::class.simpleName}")
+        } finally {
+            inFlight.remove(source.id)
         }
-        monitor?.tick()
-        return report
     }
 
     /** "Check now": every enabled source, all at once, still within the limits. Only listed, enabled sources are touched. */

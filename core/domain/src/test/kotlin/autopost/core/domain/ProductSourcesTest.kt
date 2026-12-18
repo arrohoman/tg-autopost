@@ -29,6 +29,33 @@ class ProductSourcesTest {
         assertEquals(SourceProblem.HasPassword, problem("https://user:pw@shop.example/"))
 
     @Test
+    fun `a trailing dot, capitals and the other names of the social sites do not get round the list`() {
+        listOf(
+            "https://reddit.com./r/x",
+            "https://REDDIT.COM/r/x",
+            "https://www.facebook.com./p",
+            "https://fb.com/p",
+            "https://redd.it/abc",
+            "https://scontent.fbcdn.net/i.jpg",
+            "https://pbs.twimg.com/i.jpg",
+            "https://threads.net/@x",
+        ).forEach { assertIs<SourceProblem.NeverRead>(problem(it), it) }
+    }
+
+    @Test
+    fun `IP addresses, localhost and network-only names are never listable`() {
+        listOf(
+            "http://127.0.0.1/x",
+            "http://10.0.0.5:8080/x",
+            "http://[::1]/x",
+            "http://localhost/x",
+            "http://printer.local/x",
+            "http://db.internal/x",
+        )
+            .forEach { assertEquals(SourceProblem.NotPublic, problem(it), it) }
+    }
+
+    @Test
     fun `social sites are never listable, subdomains included`() {
         listOf(
             "https://quora.com/x",

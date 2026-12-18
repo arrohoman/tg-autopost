@@ -12,6 +12,7 @@ import autopost.core.domain.ChannelReader
 import autopost.core.domain.Outcome
 import autopost.core.domain.SourceKind
 import java.security.MessageDigest
+import java.time.Clock
 
 /**
  * Brings products in from the owner's channel. A new post becomes a product; an edited post is a check with the new
@@ -23,10 +24,16 @@ class ChannelIntake(
     private val sources: ProductSources,
     private val posts: ChannelPosts,
     private val reader: ChannelReader,
+    private val clock: Clock,
 ) : SourceCheck {
     override suspend fun check(source: CatalogSource): CheckReport {
         require(source.kind == SourceKind.CHANNEL) { "not a channel source" }
         val chatId = source.location.toLongOrNull() ?: return CheckReport(failed = "the channel id is not a number")
+        // Telegram's wait is obeyed in full, for the whole account (guardrail 3): nothing is asked before it is over.
+        val blockedUntil = sources.sourceById(source.id)?.blockedUntil
+        if (blockedUntil != null && blockedUntil.isAfter(clock.instant())) {
+            return CheckReport(failed = "Telegram asked this account to wait until $blockedUntil")
+        }
         val rechecked = recheckKnown(source, chatId)
         if (rechecked.failed != null) return rechecked
         val report = readNew(source, chatId, rechecked)
@@ -39,8 +46,12 @@ class ChannelIntake(
         var report = CheckReport()
         for (chunk in posts.live(source.id).chunked(LOOKUP_CHUNK)) {
             val found = when (val answer = reader.lookup(chatId, chunk.map { it.messageId })) {
-                is Outcome.Err -> return report.copy(failed = describe(answer.error))
+                is Outcome.Err -> return failed(source, answer.error, report)
                 is Outcome.Ok -> answer.value
+            }
+            // If every known post seems to be gone at once, access to the channel was probably lost: archive nothing.
+            if (chunk.size > 1 && chunk.all { found[it.messageId] == null }) {
+                return report.copy(failed = "every known post vanished at once; nothing was archived")
             }
             report = chunk.fold(report) { so, tracked -> applyKnown(source, tracked, found[tracked.messageId], so) }
         }
@@ -55,7 +66,7 @@ class ChannelIntake(
 
     private suspend fun readNew(source: CatalogSource, chatId: Long, so: CheckReport): CheckReport =
         when (val fresh = reader.newerThan(chatId, posts.lastMessageId(source.id), PAGE)) {
-            is Outcome.Err -> so.copy(failed = describe(fresh.error))
+            is Outcome.Err -> failed(source, fresh.error, so)
             is Outcome.Ok -> fresh.value.fold(so) { report, message -> take(source, message, report) }
         }
 
@@ -92,6 +103,14 @@ class ChannelIntake(
             posts.remember(source.id, messageId, null, hash)
             report.copy(duplicates = report.duplicates + 1)
         }
+    }
+
+    private fun failed(source: CatalogSource, error: ChannelReadError, report: CheckReport): CheckReport {
+        val accountId = source.accountId
+        if (error is ChannelReadError.FloodWait && accountId != null) {
+            sources.blockAccountReads(accountId, clock.instant().plusSeconds(error.seconds))
+        }
+        return report.copy(failed = describe(error))
     }
 
     private fun describe(error: ChannelReadError): String = when (error) {

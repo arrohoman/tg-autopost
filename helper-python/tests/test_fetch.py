@@ -92,12 +92,20 @@ def test_only_listed_hosts_are_touched():
     assert caught.value.code == "not_listed" and s.calls == []
 
 
-@pytest.mark.parametrize("host", ["quora.com", "www.quora.com", "reddit.com", "old.reddit.com", "x.com", "facebook.com"])
+@pytest.mark.parametrize("host", ["quora.com", "www.quora.com", "reddit.com", "old.reddit.com", "x.com", "facebook.com", "REDDIT.COM.", "www.facebook.com.", "fb.com", "redd.it", "fbcdn.net", "threads.net"])
 def test_social_sites_are_never_fetched_even_when_listed(host):
     s = FakeSession(FakeResponse())
     with pytest.raises(FetchError) as caught:
         run(s, url=f"https://{host}/p", hosts=(host,))
     assert caught.value.code == "never_fetch" and s.calls == []
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "10.0.0.5", "192.168.1.1", "[::1]", "localhost", "printer.local", "db.internal"])
+def test_addresses_on_this_pc_or_in_a_network_are_never_read(host):
+    s = FakeSession(FakeResponse())
+    with pytest.raises(FetchError) as caught:
+        run(s, url=f"http://{host}/x", hosts=(host.strip("[]"),))
+    assert caught.value.code == "not_listed" and s.calls == []
 
 
 def test_a_redirect_to_a_listed_host_is_followed():

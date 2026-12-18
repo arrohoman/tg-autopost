@@ -198,15 +198,49 @@ class ProductRepositoryTest {
     fun `confirming the held price applies it, records who, and clears the hold`(): Unit = withKit {
         val id = create(listing(price = usd(1000)))
         load(id, listing(price = usd(1500)))
-        val confirmed = repo.confirmPrice(id, "owner")
+        val confirmed = repo.confirmPrice(id, usd(1500), "owner")
         assertEquals(usd(1500), (confirmed as Outcome.Ok).value)
         val p = checkNotNull(repo.product(id))
         assertEquals(usd(1500), p.price)
         assertNull(p.pendingPrice)
         assertEquals(HistoryKind.PRICE_CONFIRMED, repo.history(id).last().kind)
         assertTrue(audit.recent().any { it.action == "product.price_confirmed" && it.actor == "owner" && it.subject == "product:$id" })
-        assertEquals(PriceConfirmError.NO_PRICE_WAITING, (repo.confirmPrice(id, "owner") as Outcome.Err).error)
-        assertEquals(PriceConfirmError.NO_SUCH_PRODUCT, (repo.confirmPrice(999, "owner") as Outcome.Err).error)
+        assertEquals(PriceConfirmError.NO_PRICE_WAITING, (repo.confirmPrice(id, usd(1500), "owner") as Outcome.Err).error)
+        assertEquals(PriceConfirmError.NO_SUCH_PRODUCT, (repo.confirmPrice(999, usd(1), "owner") as Outcome.Err).error)
+    }
+
+    @Test
+    fun `confirming a price the person was not shown is refused`(): Unit = withKit {
+        val id = create(listing(price = usd(1000)))
+        load(id, listing(price = usd(1500)))
+        load(id, listing(price = usd(10_000))) // a newer, bigger price replaces the held one before the press
+        assertEquals(PriceConfirmError.CHANGED, (repo.confirmPrice(id, usd(1500), "owner") as Outcome.Err).error)
+        assertEquals(usd(1000), repo.product(id)?.price)
+        assertEquals(usd(10_000), (repo.confirmPrice(id, usd(10_000), "owner") as Outcome.Ok).value)
+    }
+
+    @Test
+    fun `alerts stop for delisted products and for sources that are switched off`(): Unit = withKit {
+        val a = create(listing("a"))
+        val b = create(listing("b", title = "Other"))
+        clock.advance(Duration.ofHours(30))
+        assertEquals(setOf(a, b), repo.dueForFailedCheckAlert().map { it.id }.toSet())
+        repeat(3) { check(a, CheckResult.NotFound) }
+        sources.setSourceEnabled(source.id, false, "owner")
+        assertTrue(repo.dueForFailedCheckAlert().isEmpty())
+    }
+
+    @Test
+    fun `a flood wait blocks every channel of the account and a shorter wait never shortens it`(): Unit = withKit {
+        val account = (AccountRepository(db.database, clock, audit).add("A", "owner") { "telegram/account-$it" } as Outcome.Ok).value.id
+        val one = (sources.addChannel(-1001L, account, ProductType.GIFT_CARDS, "owner") as Outcome.Ok).value
+        val two = (sources.addChannel(-1002L, account, ProductType.GIFT_CARDS, "owner") as Outcome.Ok).value
+        val long = clock.instant().plus(Duration.ofHours(6))
+        sources.blockAccountReads(account, long)
+        sources.blockAccountReads(account, clock.instant().plusSeconds(30))
+        assertEquals(long, sources.sourceById(one.id)?.blockedUntil)
+        assertEquals(long, sources.sourceById(two.id)?.blockedUntil)
+        assertNull(sources.sourceById(source.id)?.blockedUntil)
     }
 
     @Test

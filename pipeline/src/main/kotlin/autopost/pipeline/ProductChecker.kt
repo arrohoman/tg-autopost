@@ -6,6 +6,7 @@ import autopost.core.data.ProductRepository
 import autopost.core.data.ProductSources
 import autopost.core.domain.CheckResult
 import autopost.core.domain.ProductState
+import autopost.core.domain.SourceKind
 
 /** What one pass over one source did. [failed] is set when the source could not be read; no product was judged then. */
 data class CheckReport(
@@ -31,8 +32,17 @@ class ProductChecker(private val repo: ProductRepository, private val sources: P
     override suspend fun check(source: CatalogSource): CheckReport {
         val report = when (val load = loader.load(source)) {
             is SourceLoad.Items -> applyItems(source, load)
-            SourceLoad.NotModified -> applyToAll(source, CheckReport()) { CheckResult.Loaded(it.toListing()) }
-            SourceLoad.Gone -> applyToAll(source, CheckReport()) { CheckResult.NotFound }
+            // "Nothing changed" repeats the last load: a product that was missing then is still missing now.
+            SourceLoad.NotModified -> applyToAll(source, CheckReport()) {
+                if (it.state == ProductState.DELISTED ||
+                    it.counters.notFoundLoads > 0
+                ) {
+                    CheckResult.NotFound
+                } else {
+                    CheckResult.Loaded(it.toListing())
+                }
+            }
+            SourceLoad.Gone -> gone(source)
             is SourceLoad.Failed -> applyToAll(source, CheckReport(failed = load.reason)) { CheckResult.LoadFailed(load.reason) }
         }
         sources.touchSourceRun(source.id)
@@ -44,6 +54,13 @@ class ProductChecker(private val repo: ProductRepository, private val sources: P
             val reason = "no products were found on the page"
             return applyToAll(source, CheckReport(failed = reason)) { CheckResult.LoadFailed(reason) }
         }
+        val known = repo.products(source.id).filter { it.state != ProductState.ARCHIVED }
+        val seen = load.items.map { it.externalId }.toSet()
+        // A page that suddenly lacks most of what it had is more likely a changed layout or a block page than a sold-out shop.
+        if (source.kind != SourceKind.FEED && known.size >= MASS_LOSS_MIN && known.count { it.externalId !in seen } * 2 > known.size) {
+            val reason = "most known products vanished from the page at once"
+            return applyToAll(source, CheckReport(failed = reason)) { CheckResult.LoadFailed(reason) }
+        }
         var report = CheckReport()
         load.items.forEach { listing ->
             report = when (repo.ingest(source.id, listing)) {
@@ -52,13 +69,24 @@ class ProductChecker(private val repo: ProductRepository, private val sources: P
                 is IngestResult.Duplicate -> report.copy(duplicates = report.duplicates + 1)
             }
         }
-        val seen = load.items.map { it.externalId }.toSet()
-        repo.products(source.id).filter { it.externalId !in seen && it.state != ProductState.ARCHIVED }.forEach {
-            repo.applyCheck(it.id, CheckResult.NotFound)
-            report = report.copy(notFound = report.notFound + 1)
+        // A feed carries only its newest entries, so an older product falling off it says nothing about the product.
+        if (source.kind != SourceKind.FEED) {
+            known.filter { it.externalId !in seen }.forEach {
+                repo.applyCheck(it.id, CheckResult.NotFound)
+                report = report.copy(notFound = report.notFound + 1)
+            }
         }
         sources.saveValidators(source.id, load.etag, load.lastModified)
         return report
+    }
+
+    /** The source address itself is gone. For a page with many products that is more likely a moved page than all of them gone. */
+    private fun gone(source: CatalogSource): CheckReport {
+        if (repo.products(source.id).count { it.state != ProductState.ARCHIVED } > 1) {
+            val reason = "the source page was not found (404); not judging its products"
+            return applyToAll(source, CheckReport(failed = reason)) { CheckResult.LoadFailed(reason) }
+        }
+        return applyToAll(source, CheckReport()) { CheckResult.NotFound }
     }
 
     private fun applyToAll(
@@ -77,5 +105,9 @@ class ProductChecker(private val repo: ProductRepository, private val sources: P
             }
         }
         return report
+    }
+
+    private companion object {
+        const val MASS_LOSS_MIN = 3
     }
 }

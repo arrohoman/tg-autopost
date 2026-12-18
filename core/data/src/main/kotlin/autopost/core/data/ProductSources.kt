@@ -6,6 +6,7 @@ import autopost.core.domain.ProductType
 import autopost.core.domain.SourceKind
 import autopost.core.domain.SourcePolicy
 import java.time.Clock
+import java.time.Instant
 
 /** What the owner typed to list a source. */
 data class NewSource(
@@ -64,6 +65,16 @@ class ProductSources(private val db: AutopostDatabase, private val clock: Clock,
     /** Remembers the validators the server sent, so the next check can ask "has it changed?". */
     fun saveValidators(sourceId: Long, etag: String?, lastModified: String?): Unit = DbLock.run {
         q.setSourceValidators(etag, lastModified, clock.instant().toEpochMilli(), sourceId)
+    }
+
+    /** Telegram said wait: none of this account's channels is read before [until]. Never shortened by a later, shorter wait. */
+    fun blockAccountReads(accountId: Long, until: Instant): Unit = DbLock.run {
+        db.transaction {
+            val current = q.allSources().executeAsList().filter {
+                it.account_id == accountId
+            }.mapNotNull { it.blocked_until_ms }.maxOrNull()
+            if (current == null || until.toEpochMilli() > current) q.blockAccountReads(until.toEpochMilli(), accountId)
+        }
     }
 
     fun touchSourceRun(sourceId: Long): Unit = DbLock.run { q.touchSourceRun(clock.instant().toEpochMilli(), sourceId) }

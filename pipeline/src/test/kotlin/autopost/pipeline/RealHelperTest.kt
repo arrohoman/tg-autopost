@@ -57,7 +57,7 @@ class RealHelperTest {
     @Test
     fun `an unreachable listed site is a failed load, never gone`(): Unit = withRealHelper { helper ->
         val source =
-            listedSource("http://127.0.0.1:1/list", "127.0.0.1")
+            listedSource("http://unreachable.invalid/list", "unreachable.invalid")
         val load = SourceLoader(helper, Duration.ofSeconds(5)).load(source)
         assertIs<SourceLoad.Failed>(load)
     }

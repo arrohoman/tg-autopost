@@ -6,6 +6,7 @@ import autopost.core.domain.ChannelReader
 import autopost.core.domain.Outcome
 import autopost.core.domain.SignInStep
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -71,10 +72,23 @@ class TelegramChannelReader(private val client: TdClient) : ChannelReader {
             is TdResponse.Ok -> reply.body
             is TdResponse.Error -> return Outcome.Err(errorOf(reply))
         }
-        val messages = body["messages"] as? JsonArray
-        // A reply that does not line up with the question is an error. It must never read as "these posts were deleted".
-        if (messages == null || messages.size != ids.size) return Outcome.Err(ChannelReadError.Failed("Telegram sent an unexpected answer"))
-        return Outcome.Ok(ids.indices.associate { i -> ids[i] to (messages[i] as? JsonObject)?.let(::messageOf) })
+        return matchReply(body["messages"] as? JsonArray, ids)
+    }
+
+    /**
+     * A reply that does not line up with the question is an error. It must never read as "these posts were deleted":
+     * only an explicit null is a deletion, and every message must be the one that was asked for.
+     */
+    private fun matchReply(messages: JsonArray?, ids: List<Long>): Outcome<Map<Long, ChannelMessage?>, ChannelReadError> {
+        if (messages == null || messages.size != ids.size) return Outcome.Err(UNEXPECTED)
+        val found = mutableMapOf<Long, ChannelMessage?>()
+        for (i in ids.indices) {
+            val element = messages[i]
+            val message = if (element is JsonNull) null else (element as? JsonObject)?.let(::messageOf) ?: return Outcome.Err(UNEXPECTED)
+            if (message != null && message.id != ids[i]) return Outcome.Err(UNEXPECTED)
+            found[ids[i]] = message
+        }
+        return Outcome.Ok(found)
     }
 
     private suspend fun openChat(chatId: Long): ChannelReadError? = when (
@@ -102,7 +116,7 @@ class TelegramChannelReader(private val client: TdClient) : ChannelReader {
     private fun errorOf(error: TdResponse.Error): ChannelReadError {
         val wait = FLOOD.find(error.message)?.groupValues?.get(1)?.toLongOrNull()
         return if (error.code == TOO_MANY_REQUESTS || wait != null) {
-            ChannelReadError.FloodWait(wait ?: 0)
+            ChannelReadError.FloodWait(wait ?: UNNUMBERED_WAIT_SECONDS)
         } else {
             ChannelReadError.Failed("Telegram: ${error.code} ${error.message}")
         }
@@ -112,6 +126,10 @@ class TelegramChannelReader(private val client: TdClient) : ChannelReader {
         const val PAGE = 100
         const val MAX_PAGES = 50
         const val TOO_MANY_REQUESTS = 429
+
+        /** A 429 that names no number is treated as a long wait, not as no wait. */
+        const val UNNUMBERED_WAIT_SECONDS = 6L * 60 * 60
+        val UNEXPECTED = ChannelReadError.Failed("Telegram sent an unexpected answer")
         val FLOOD = Regex("(?:retry after|FLOOD_WAIT_)\\s*(\\d+)", RegexOption.IGNORE_CASE)
     }
 }

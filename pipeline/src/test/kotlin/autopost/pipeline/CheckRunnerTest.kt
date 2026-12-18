@@ -6,6 +6,7 @@ import autopost.core.domain.CheckSchedule
 import autopost.core.domain.ProductListing
 import autopost.testing.FakeClock
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -263,5 +264,26 @@ class CheckRunnerTest {
         assertEquals(Duration.ofHours(2), CheckSchedule.INTERVAL)
         assertEquals(4, CheckSchedule.MAX_SITES_AT_ONCE)
         assertEquals(Duration.ofSeconds(2), CheckSchedule.GAP_PER_SITE)
+    }
+
+    @Test
+    fun `a source is never checked twice at once`(): Unit = runTest {
+        openDb(dir, FakeClock()).use { db ->
+            val src = db.website()
+            val runner = CheckRunner(
+                db.sources,
+                checksOf({
+                    delay(5_000)
+                    CheckReport(created = 1)
+                }),
+                VirtualClock(testScheduler, epochWindow),
+                SiteGate(nowMs = { testScheduler.currentTime }),
+            )
+            val first = async { runner.runOne(src) }
+            runCurrent()
+            assertEquals("the previous check of this source is still running", runner.runOne(src).failed)
+            advanceTimeBy(6_000)
+            assertEquals(CheckReport(created = 1), first.await())
+        }
     }
 }

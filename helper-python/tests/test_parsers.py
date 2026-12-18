@@ -75,3 +75,8 @@ def test_feed_free_text_price_needs_a_currency_and_sold_out_words_are_seen():
 def test_unreadable_feed_is_an_error_not_an_empty_list():
     with pytest.raises(ParseError):
         parse_feed("this is not a feed <<<", "https://shop.example/")
+
+
+def test_a_challenge_or_soft_404_page_without_a_price_gives_no_item():
+    page = "<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>"
+    assert parse_html(page, "https://shop.example/list") == []

@@ -34,3 +34,22 @@ def test_default_currency_is_used_only_when_the_text_names_none():
 def test_no_float_rounding_errors():
     assert parse_price("0.29") == (29, None)
     assert parse_price("1.15") == (115, None)
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("500 Diamonds - $4.99", (499, "USD")),
+        ("PUBG 60 UC for 0.99 USD", (99, "USD")),
+        ("Gift card 25 EUR", (2500, "EUR")),
+        ("Top up 500 coins, only \u20ac3,50!", (350, "EUR")),
+        ("$4.99 (was $4.99)", (499, "USD")),
+    ],
+)
+def test_the_price_is_the_number_next_to_the_currency(text, expected):
+    assert parse_price(text) == expected
+
+
+@pytest.mark.parametrize("text", ["NEW 60 UC 5", "C$ 12.99", "1.299 KWD", "$4.99 or $5.99", "60 UC and 500 coins", "Buy 2 get 1 free"])
+def test_unclear_text_is_no_price_rather_than_a_wrong_one(text):
+    assert parse_price(text) is None

@@ -24,6 +24,7 @@ internal fun SourceRow.toSource() = CatalogSource(
     etag,
     last_modified,
     last_run_ms?.let(Instant::ofEpochMilli),
+    blocked_until_ms?.let(Instant::ofEpochMilli),
 )
 
 internal fun ProductRow.toProduct() = CatalogProduct(

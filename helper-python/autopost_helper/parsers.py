@@ -145,9 +145,10 @@ def _from_meta(soup: BeautifulSoup, base_url: str) -> list[dict[str, Any]]:
         return ""
 
     title = meta("og:title") or (soup.title.get_text(strip=True) if soup.title else "")
-    if not title:
-        return []
     price = parse_price(meta("product:price:amount", "og:price:amount"), meta("product:price:currency", "og:price:currency") or None)
+    # No price, no product: a challenge page ("Just a moment...") or a soft 404 has a title but never a price.
+    if not title or price is None or price[1] is None:
+        return []
     availability = meta("product:availability", "og:availability").lower()
     image = meta("og:image")
     return [

@@ -160,6 +160,22 @@ class TelegramChannelReaderTest {
     }
 
     @Test
+    fun `a message that is not the one asked for, or cannot be read, is an error and never a deletion`(): Unit = runBlocking {
+        val wrongId =
+            FakeTdClient { TdResponse.Ok(buildJsonObject { put("messages", buildJsonArray { add(buildJsonObject { put("id", 99L) }) }) }) }
+        assertTrue((TelegramChannelReader(wrongId).lookup(chat, listOf(1)) as Outcome.Err).error is ChannelReadError.Failed)
+        val noId =
+            FakeTdClient { TdResponse.Ok(buildJsonObject { put("messages", buildJsonArray { add(buildJsonObject { put("x", 1) }) }) }) }
+        assertTrue((TelegramChannelReader(noId).lookup(chat, listOf(1)) as Outcome.Err).error is ChannelReadError.Failed)
+    }
+
+    @Test
+    fun `a 429 without a number is a long wait, not no wait`(): Unit = runBlocking {
+        val c = Channel().apply { error = TdResponse.Error(429, "Too Many Requests") }
+        assertEquals(ChannelReadError.FloodWait(21_600), (reader(c).first.newerThan(chat, 0, 10) as Outcome.Err).error)
+    }
+
+    @Test
     fun `a flood wait is reported with its seconds and stops the read`(): Unit = runBlocking {
         val c = Channel().apply {
             text(1, "a")

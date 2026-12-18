@@ -52,7 +52,7 @@ class ChannelIntakeTest {
     private fun withKit(block: suspend Kit.() -> Unit) = openDb(dir, clock).use { db ->
         val source = db.channel(-1001L, ProductType.GIFT_CARDS)
         val channel = FakeChannel()
-        runBlocking { Kit(db, source, channel, ChannelIntake(db.repo, db.sources, db.posts, channel)).block() }
+        runBlocking { Kit(db, source, channel, ChannelIntake(db.repo, db.sources, db.posts, channel, clock)).block() }
     }
 
     private fun post(title: String = "Gift Card 25", price: String = "25.00 USD", extra: String = "") =
@@ -162,6 +162,7 @@ class ChannelIntakeTest {
         assertEquals("Telegram asked to wait 30 seconds", run().failed)
         assertTrue(products().isEmpty())
         channel.error = null
+        clock.advance(java.time.Duration.ofSeconds(31)) // Telegram's wait is obeyed in full before anything is asked again
         assertEquals(CheckReport(created = 1), run())
     }
 
@@ -180,5 +181,32 @@ class ChannelIntakeTest {
         assertEquals(CheckReport(created = 1), run())
         assertEquals(2L, db.posts.lastMessageId(source.id))
         assertNull(db.posts.tracked(source.id, 99))
+    }
+
+    @Test
+    fun `a flood wait blocks the whole account until it is over, and nothing is asked meanwhile`(): Unit = withKit {
+        channel.messages[1] = post()
+        channel.error = ChannelReadError.FloodWait(3_600)
+        assertEquals("Telegram asked to wait 3600 seconds", run().failed)
+        channel.error = null
+        channel.asked.clear()
+        assertTrue(run().failed!!.startsWith("Telegram asked this account to wait until"))
+        assertTrue(channel.asked.isEmpty())
+        clock.advance(java.time.Duration.ofMinutes(61))
+        assertEquals(CheckReport(created = 1), run())
+    }
+
+    @Test
+    fun `every known post vanishing at once archives nothing`(): Unit = withKit {
+        channel.messages[1] = post()
+        channel.messages[2] = post(title = "Gift Card 50", price = "50.00 USD")
+        run()
+        channel.messages[1] = null
+        channel.messages[2] = null
+        assertEquals("every known post vanished at once; nothing was archived", run().failed)
+        assertTrue(products().none { it.state == ProductState.ARCHIVED })
+        channel.messages[2] = post(title = "Gift Card 50", price = "50.00 USD") // access is back: only post 1 is really gone
+        assertEquals(CheckReport(notFound = 1), run())
+        assertEquals(1, products().count { it.state == ProductState.ARCHIVED })
     }
 }

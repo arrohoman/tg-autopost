@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import threading
 import time
 from dataclasses import dataclass
@@ -18,7 +19,10 @@ MIN_SECONDS_BETWEEN_REQUESTS = 2.0
 MAX_REDIRECTS = 3
 MAX_BYTES = 2_000_000
 # Sites the app must never read by script (CLAUDE.md guardrail 6), even if one is listed by mistake.
-NEVER_FETCH = ("quora.com", "reddit.com", "facebook.com", "x.com", "twitter.com", "t.co", "instagram.com")
+NEVER_FETCH = (
+    "quora.com", "quoracdn.net", "reddit.com", "redd.it", "redditmedia.com", "redditstatic.com", "facebook.com", "fb.com", "fb.me",
+    "fb.watch", "m.me", "fbcdn.net", "x.com", "twitter.com", "twimg.com", "t.co", "instagram.com", "threads.net",
+)
 
 
 class FetchError(Exception):
@@ -55,15 +59,26 @@ class HostPacer:
             self._sleep(start - now)
 
 
+def _is_ip_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return True
+
+
 def host_of(url: str) -> str:
     return (urlsplit(url).hostname or "").lower()
 
 
 def _check_url(url: str, allowed_hosts: set[str]) -> str:
     parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
+    # A trailing dot ("reddit.com.") names the same host, so it is removed before any comparison.
+    host = (parts.hostname or "").lower().rstrip(".")
     if parts.scheme not in ("http", "https") or not host:
         raise FetchError("not_listed", f"not a web address: {url!r}")
+    if _is_ip_address(host) or host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        raise FetchError("not_listed", "addresses on this PC or in a network are never read")
     if any(host == d or host.endswith("." + d) for d in NEVER_FETCH):
         raise FetchError("never_fetch", f"{host} is never read by script")
     if host not in allowed_hosts:

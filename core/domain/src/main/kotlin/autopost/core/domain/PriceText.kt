@@ -3,19 +3,49 @@ package autopost.core.domain
 import java.math.BigDecimal
 import java.math.RoundingMode
 
-/** Reads a price a person typed ("4.99 USD", "$1,299.50", "12,50 €") into whole minor units. Never uses floats. */
+/**
+ * Reads a price a person typed into whole minor units. Never uses floats. Same rules as the Python helper's parser.
+ *
+ * A price is the number written next to a currency sign or code ("$4.99", "0.99 USD"). Other numbers in the text (a
+ * "500 Diamonds" pack size) are never the price. Several different prices, or a bare number among words, mean no price:
+ * a wrong price is worse than none (guardrail 14).
+ */
 object PriceText {
     private val symbols = mapOf("$" to "USD", "€" to "EUR", "£" to "GBP", "₹" to "INR", "৳" to "BDT", "₨" to "PKR")
-    private val number = Regex("""\d[\d.,\u00a0\u202f ]*\d|\d""")
-    private val iso = Regex("""\b([A-Z]{3})\b""")
+
+    // Only currencies with two decimals, so "1.299 KWD" can never be read as 1299.
+    private val codes = (
+        "USD EUR GBP INR BDT PKR AUD CAD NZD CHF SEK NOK DKK PLN CZK HUF RON TRY AED SAR EGP ZAR NGN KES GHS BRL MXN ARS CLP COP PEN " +
+            "SGD MYR THB PHP IDR CNY HKD TWD RUB UAH ILS QAR"
+        ).split(" ").toSet()
+    private const val NUMBER = """\d[\d.,\u00a0\u202f ]*\d|\d"""
+    private val symbolPart = symbols.keys.joinToString("|") { Regex.escape(it) }
+    private val codePart = codes.sorted().joinToString("|")
+
+    // A sign is not a symbol when a letter sits in front of it ("C$" is Canadian dollars, not US).
+    private val before = Regex("""(?<![A-Za-z])(?:(?<sym>$symbolPart)|\b(?<code>$codePart)\b)\s?(?<num>$NUMBER)""")
+    private val after = Regex("""(?<num>$NUMBER)\s?(?:(?<sym>$symbolPart)|\b(?<code>$codePart)\b)""")
+    private val bare = Regex(NUMBER)
     private val spaces = Regex("""[\u00a0\u202f ]""")
     private const val MINOR_PER_UNIT = 100
     private const val THOUSANDS_DIGITS = 3
 
-    /** A price needs a currency, written in the text or given as [defaultCurrency]. Otherwise it is not a price. */
+    /** A price needs a currency, written next to the number or given as [defaultCurrency] for a bare number. */
     fun parse(text: String, defaultCurrency: String? = null): Money? {
-        val amount = number.find(text)?.value?.let(::amount) ?: return null
-        val currency = symbols.entries.firstOrNull { it.key in text }?.value ?: iso.find(text)?.groupValues?.get(1) ?: defaultCurrency
+        val prices = (before.findAll(text) + after.findAll(text)).mapNotNull { m ->
+            val currency = m.groups["sym"]?.value?.let { symbols[it] } ?: m.groups["code"]?.value
+            m.groups["num"]?.value?.let(::amount)?.let { it to currency }
+        }.toSet()
+        return when {
+            prices.size == 1 -> prices.single().let { (amount, currency) -> money(amount, currency) }
+            prices.isNotEmpty() -> null
+            // A number with no currency is a price only when it is all the text says.
+            bare.matchEntire(text.trim()) != null -> amount(text.trim())?.let { money(it, defaultCurrency) }
+            else -> null
+        }
+    }
+
+    private fun money(amount: BigDecimal, currency: String?): Money? {
         val minor = amount.multiply(BigDecimal(MINOR_PER_UNIT)).setScale(0, RoundingMode.HALF_UP)
         return Money.orNull(minor.toBigIntegerExact().takeIf { it.bitLength() < Long.SIZE_BITS - 1 }?.toLong(), currency)
     }

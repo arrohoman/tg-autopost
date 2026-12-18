@@ -199,4 +199,49 @@ class ProductCheckerTest {
         run()
         assertEquals(clock.instant(), db.sources.sourceById(source.id)?.lastRunAt)
     }
+
+    @Test
+    fun `a not modified answer repeats the last load, so a product that was missing stays missing`(): Unit = withKit {
+        helper.answer = { _, _ -> okPage(item("a"), item("b", title = "Other pack")) }
+        run()
+        helper.answer = { _, _ -> okPage(item("a")) }
+        run() // b is missing once
+        helper.answer = { _, _ -> status("not_modified") }
+        run()
+        run()
+        // Two more 304s are two more loads without b: three in all, so it is delisted, and never ACTIVE again.
+        assertEquals(ProductState.DELISTED, db.repo.productFor(source.id, "b")?.state)
+        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "a")?.state)
+        repeat(5) { run() }
+        assertEquals(ProductState.DELISTED, db.repo.productFor(source.id, "b")?.state)
+    }
+
+    @Test
+    fun `a page that loses most known products at once is a failed load, not a sold out shop`(): Unit = withKit {
+        helper.answer = { _, _ -> okPage(item("a"), item("b", title = "B"), item("c", title = "C"), item("d", title = "D")) }
+        run()
+        helper.answer = { _, _ -> okPage(item("a")) }
+        repeat(10) { assertEquals("most known products vanished from the page at once", run().failed) }
+        assertTrue(db.repo.products(source.id).none { it.state == ProductState.DELISTED })
+        assertEquals(ProductState.UNKNOWN, db.repo.productFor(source.id, "b")?.state)
+    }
+
+    @Test
+    fun `an older product falling off a feed is not a missing product`(): Unit = withKit {
+        val feed = db.website("https://shop.example/feed.xml", SourceKind.FEED)
+        helper.answer = { _, _ -> okPage(item("a"), item("b", title = "B")) }
+        checker.check(feed)
+        helper.answer = { _, _ -> okPage(item("a")) }
+        repeat(6) { checker.check(feed) }
+        assertEquals(ProductState.ACTIVE, db.repo.productFor(feed.id, "b")?.state)
+    }
+
+    @Test
+    fun `a 404 on a page with several products is a failed load, on a single product page it is not found`(): Unit = withKit {
+        helper.answer = { _, _ -> okPage(item("a"), item("b", title = "B")) }
+        run()
+        helper.answer = { _, _ -> status("not_found") }
+        repeat(5) { assertTrue(run().failed != null) }
+        assertTrue(db.repo.products(source.id).none { it.state == ProductState.DELISTED })
+    }
 }
