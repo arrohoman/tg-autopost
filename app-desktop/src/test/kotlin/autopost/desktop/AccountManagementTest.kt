@@ -62,7 +62,7 @@ class AccountManagementTest {
     private fun secretFiles(): Set<String> = AppPaths(dir).secrets.listDirectoryEntries().map { it.fileName.toString() }.toSet()
 
     @Test
-    fun `ten accounts run side by side, each with its own client, folder and key`() = runBlocking {
+    fun `ten accounts run side by side, each with its own client, folder and key`(): Unit = runBlocking {
         val t = service()
         val ids = t.signInAll(AccountLimits.MAX_ACCOUNTS)
 
@@ -83,7 +83,7 @@ class AccountManagementTest {
     }
 
     @Test
-    fun `removing an account leaves none of its files and touches no other account`() = runBlocking {
+    fun `removing an account leaves none of its files and touches no other account`(): Unit = runBlocking {
         val t = service()
         val ids = t.signInAll(10)
         val victim = ids[2]
@@ -113,7 +113,7 @@ class AccountManagementTest {
     }
 
     @Test
-    fun `if the account cannot be signed out nothing is deleted, unless the person says so`() = runBlocking {
+    fun `if the account cannot be signed out nothing is deleted, unless the person says so`(): Unit = runBlocking {
         val t = service()
         val id = t.signInAll(1).single()
         val folder = Path.of(services.accounts.byId(id)!!.sessionFolder)
@@ -130,7 +130,7 @@ class AccountManagementTest {
     }
 
     @Test
-    fun `an account that never signed in is removed without a logout`() = runBlocking {
+    fun `an account that never signed in is removed without a logout`(): Unit = runBlocking {
         val t = service()
         val account = t.add()
         assertEquals(RemoveResult.Removed(loggedOut = true), t.removeAccount(account.id))
@@ -139,7 +139,7 @@ class AccountManagementTest {
     }
 
     @Test
-    fun `a folder outside the app's own telegram folder is never deleted`() = runBlocking {
+    fun `a folder outside the app's own telegram folder is never deleted`(): Unit = runBlocking {
         val first = service()
         val account = first.add()
         val folder = Path.of(account.sessionFolder).createDirectories()
@@ -152,7 +152,7 @@ class AccountManagementTest {
     }
 
     @Test
-    fun `remove all sessions signs out and clears every account`() = runBlocking {
+    fun `remove all sessions signs out and clears every account`(): Unit = runBlocking {
         val t = service()
         val ids = t.signInAll(3)
         val results = t.removeAllAccounts(allowWithoutLogout = false)
@@ -164,7 +164,7 @@ class AccountManagementTest {
     }
 
     @Test
-    fun `pause, warning and resume work through the service`() = runBlocking {
+    fun `pause, warning and resume work through the service`(): Unit = runBlocking {
         val t = service()
         val id = t.add().id
         t.pauseAccount(id)
@@ -203,7 +203,7 @@ class RemoveAllSessionsCommandTest {
     }
 
     @Test
-    fun `it signs every account out and deletes its files`() = runBlocking {
+    fun `it signs every account out and deletes its files`(): Unit = runBlocking {
         val services = (startUp(AppPaths(dir), clock, TestProtector()) as StartupResult.Ready).services
         val t = TelegramService(BuildProfile.DEV, AppPaths(dir).telegram, services, "0.0.1", { Outcome.Ok(engine) })
         t.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")
@@ -220,7 +220,7 @@ class RemoveAllSessionsCommandTest {
     }
 
     @Test
-    fun `an account that cannot be signed out is kept and the exit code says so`() = runBlocking {
+    fun `an account that cannot be signed out is kept and the exit code says so`(): Unit = runBlocking {
         val services = (startUp(AppPaths(dir), clock, TestProtector()) as StartupResult.Ready).services
         val t = TelegramService(BuildProfile.DEV, AppPaths(dir).telegram, services, "0.0.1", { Outcome.Ok(engine) })
         t.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")

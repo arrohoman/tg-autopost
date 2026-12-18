@@ -118,14 +118,19 @@ class TelegramSignIn(
         return toError(client.send(request("logOut")))
     }
 
-    /** Closes the client without signing out; the session stays for the next start. */
-    suspend fun close() {
-        if (machine.state.step != SignInStep.CLOSED) {
+    /**
+     * Closes the client without signing out; the session stays for the next start. True when TDLib confirmed it is
+     * closed, so its files are no longer in use. False when it did not answer in time: do not delete its files then.
+     */
+    suspend fun close(): Boolean {
+        var closed = view.value.state.step == SignInStep.CLOSED
+        if (!closed) {
             client.send(request("close"))
-            withTimeoutOrNull(CLOSE_TIMEOUT_MS) { view.first { it.state.step == SignInStep.CLOSED } }
+            closed = withTimeoutOrNull(CLOSE_TIMEOUT_MS) { view.first { it.state.step == SignInStep.CLOSED } } != null
         }
         collector?.cancel()
         client.close()
+        return closed
     }
 
     private suspend fun act(step: SignInStep, build: () -> JsonObject): SignInError? = mutex.withLock {

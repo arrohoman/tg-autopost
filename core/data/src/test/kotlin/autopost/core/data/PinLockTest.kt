@@ -22,13 +22,13 @@ class PinLockTest {
     }
 
     @Test
-    fun `no pin set means nothing to unlock`() = withLock { lock, _ ->
+    fun `no pin set means nothing to unlock`(): Unit = withLock { lock, _ ->
         assertFalse(lock.isPinSet())
         assertEquals(UnlockResult.NoPinSet, lock.unlock("482913".toCharArray()))
     }
 
     @Test
-    fun `set and unlock`() = withLock { lock, _ ->
+    fun `set and unlock`(): Unit = withLock { lock, _ ->
         assertEquals(SetPinResult.Refused(PinProblem.TOO_SIMPLE), lock.setPin("123456".toCharArray(), null))
         assertEquals(SetPinResult.Done, lock.setPin("482913".toCharArray(), null))
         assertTrue(lock.isPinSet())
@@ -37,7 +37,7 @@ class PinLockTest {
     }
 
     @Test
-    fun `the pin itself is never stored`() = withLock { lock, db ->
+    fun `the pin itself is never stored`(): Unit = withLock { lock, db ->
         lock.setPin("482913".toCharArray(), null)
         val row = db.database.appLockQueries.get().executeAsOne()
         assertFalse(String(row.pin_hash, Charsets.ISO_8859_1).contains("482913"))
@@ -65,7 +65,7 @@ class PinLockTest {
     }
 
     @Test
-    fun `changing the pin needs the current one`() = withLock { lock, _ ->
+    fun `changing the pin needs the current one`(): Unit = withLock { lock, _ ->
         lock.setPin("482913".toCharArray(), null)
         assertIs<SetPinResult.CurrentPinWrong>(lock.setPin("593024".toCharArray(), null))
         assertIs<SetPinResult.CurrentPinWrong>(lock.setPin("593024".toCharArray(), "000001".toCharArray()))
@@ -74,7 +74,7 @@ class PinLockTest {
     }
 
     @Test
-    fun `unlock attempts are audited without the pin`() = withLock { lock, db ->
+    fun `unlock attempts are audited without the pin`(): Unit = withLock { lock, db ->
         lock.setPin("482913".toCharArray(), null)
         lock.unlock("111112".toCharArray())
         lock.unlock("482913".toCharArray())

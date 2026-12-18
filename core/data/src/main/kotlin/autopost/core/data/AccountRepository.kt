@@ -2,6 +2,8 @@ package autopost.core.data
 
 import autopost.core.data.db.AutopostDatabase
 import autopost.core.domain.AccountLimits
+import autopost.core.domain.AccountStatus
+import autopost.core.domain.AccountStatusTransitions
 import autopost.core.domain.Outcome
 import java.time.Clock
 import java.time.Instant
@@ -51,16 +53,25 @@ class AccountRepository(private val db: AutopostDatabase, private val clock: Clo
     /** The account is gone for good: its session folder and key are deleted by the caller first. The row stays. */
     fun markRemoved(id: Long, actor: String): Unit = DbLock.run {
         db.transaction {
-            db.accountQueries.markRemoved(clock.instant().toEpochMilli(), id)
+            val now = clock.instant().toEpochMilli()
+            // Remember who it was before the id is cleared, so the same Telegram account cannot start over clean.
+            byId(id)?.telegramUserId?.let { db.accountHealthQueries.rememberRemoved(id, it, now) }
+            db.accountQueries.markRemoved(now, id)
             audit.append(actor, "account.removed", "account:$id")
         }
     }
 
+    /** The active account that has this Telegram user, if any. */
+    fun activeIdForTelegramUser(telegramUserId: Long): Long? =
+        DbLock.run { db.accountQueries.activeByTelegramUser(telegramUserId).executeAsOneOrNull() }
+
     fun setStatus(id: Long, status: String, actor: String): Unit = DbLock.run {
         db.transaction {
             val old = byId(id)?.status
-            // A removed account stays removed, even if a late status update from its closing client arrives.
-            if (old == status || old == REMOVED) return@transaction
+            val from = old?.let(AccountStatusTransitions::parse)
+            val to = AccountStatusTransitions.parse(status)
+            // Only moves in the table. A removed account stays removed even if a late update from its closing client arrives.
+            if (old == status || !isAllowedMove(from, to)) return@transaction
             db.accountQueries.setStatus(status, clock.instant().toEpochMilli(), id)
             audit.append(actor, "account.status", "account:$id", "from $old to $status")
         }
@@ -73,7 +84,6 @@ class AccountRepository(private val db: AutopostDatabase, private val clock: Clo
     private fun autopost.core.data.db.Account.toRecord() =
         AccountRecord(id, label, telegram_user_id, status, dry_run == 1L, session_folder, Instant.ofEpochMilli(created_at_ms))
 
-    private companion object {
-        const val REMOVED = "REMOVED"
-    }
+    private fun isAllowedMove(from: AccountStatus?, to: AccountStatus?): Boolean =
+        from != null && to != null && AccountStatusTransitions.isAllowed(from, to)
 }

@@ -21,9 +21,19 @@ BEGIN
 END;
 
 -- One row means the account is paused. Resuming deletes the row; the audit log keeps the history.
+-- Which Telegram user a removed account was. Adding the same Telegram account again picks its health history and
+-- pause up from here, so removing and re-adding an account never clears a warning (guardrails 3 and 4).
+CREATE TABLE removed_account (
+    account_id INTEGER NOT NULL PRIMARY KEY REFERENCES account(id),
+    telegram_user_id INTEGER NOT NULL,
+    removed_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX removed_account_user ON removed_account(telegram_user_id);
+
 CREATE TABLE account_pause (
     account_id INTEGER NOT NULL PRIMARY KEY REFERENCES account(id),
-    reason TEXT NOT NULL CHECK (reason IN ('OWNER', 'WARNING', 'LOW_HEALTH', 'SESSION_ENDED')),
+    reason TEXT NOT NULL CHECK (reason IN ('OWNER', 'WARNING', 'LOW_HEALTH', 'SESSION_ENDED', 'DUPLICATE_ACCOUNT')),
     paused_at_ms INTEGER NOT NULL
 );
 
@@ -47,3 +57,20 @@ SELECT reason, paused_at_ms FROM account_pause WHERE account_id = ?;
 
 groupCount:
 SELECT count(*) FROM community WHERE account_id = ?;
+
+changePauseReason:
+UPDATE account_pause SET reason = ? WHERE account_id = ?;
+
+rememberRemoved:
+INSERT OR REPLACE INTO removed_account (account_id, telegram_user_id, removed_at_ms) VALUES (?, ?, ?);
+
+removedFor:
+SELECT account_id FROM removed_account WHERE telegram_user_id = ? ORDER BY removed_at_ms DESC, account_id DESC LIMIT 1;
+
+copyEvents:
+INSERT INTO account_health_event (account_id, event_type, at_ms, detail)
+SELECT ?, event_type, at_ms, detail FROM account_health_event WHERE account_id = ?;
+
+copyPause:
+INSERT OR IGNORE INTO account_pause (account_id, reason, paused_at_ms)
+SELECT ?, reason, paused_at_ms FROM account_pause WHERE account_id = ?;

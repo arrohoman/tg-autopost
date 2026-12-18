@@ -14,6 +14,24 @@ plugins {
 val catalog = libs
 val jvmVersion = 21
 
+// JUnit 5 silently skips a test method that returns a value, so a test written as `fun x() = runBlocking { ... }` whose
+// last line returns something never runs, and the report looks fine. Require `: Unit` on expression-bodied tests.
+val checkTestReturnTypes = tasks.register("checkTestReturnTypes") {
+    val sources = fileTree(rootDir) {
+        include("**/src/test/**/*.kt")
+        exclude("**/build/**")
+    }
+    doLast {
+        val risky = Regex("""@Test\s+fun\s+(`[^`]+`|\w+)\(\)\s*=""")
+        val bad = sources.files.flatMap { file ->
+            risky.findAll(file.readText()).map { "${file.relativeTo(rootDir)}: ${it.groupValues[1]}" }.toList()
+        }
+        if (bad.isNotEmpty()) {
+            throw GradleException("JUnit 5 skips tests that return a value. Declare these with `: Unit`:\n" + bad.joinToString("\n"))
+        }
+    }
+}
+
 subprojects {
     // Parent folders such as :core and :platforms have no build file and hold no code.
     if (!file("build.gradle.kts").exists()) return@subprojects
@@ -53,7 +71,7 @@ subprojects {
 
     // `detekt` (part of `check`) has no type resolution. `detektMain` adds the type-aware rules,
     // such as the ban on `!!` outside tests, so `build` runs both.
-    tasks.named("check") { dependsOn("detektMain") }
+    tasks.named("check") { dependsOn("detektMain", checkTestReturnTypes) }
 
     extensions.configure<KtlintExtension> {
         version.set(catalog.versions.ktlint.asProvider().get())

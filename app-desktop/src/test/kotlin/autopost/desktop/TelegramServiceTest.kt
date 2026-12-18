@@ -74,7 +74,7 @@ class TelegramServiceTest {
     }
 
     @Test
-    fun `each account gets its own folder and key, on the test DC in dev builds`() = runBlocking {
+    fun `each account gets its own folder and key, on the test DC in dev builds`(): Unit = runBlocking {
         val t = service()
         t.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")
         val a = addTo(t)
@@ -105,7 +105,7 @@ class TelegramServiceTest {
     }
 
     @Test
-    fun `a session ended elsewhere pauses the account and the next sign-in starts a new client`() = runBlocking {
+    fun `a session ended elsewhere pauses the account and the next sign-in starts a new client`(): Unit = runBlocking {
         val t = service()
         t.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")
         val account = addTo(t)
@@ -145,7 +145,7 @@ class TelegramServiceTest {
     }
 
     @Test
-    fun `accounts that were signed in are resumed at start`() = runBlocking {
+    fun `accounts that were signed in are resumed at start`(): Unit = runBlocking {
         val t = service()
         t.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")
         val account = addTo(t)

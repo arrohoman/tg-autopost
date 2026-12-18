@@ -45,10 +45,33 @@ fun removeAllSessions(
         return RemoveSessionsExit.START_FAILED
     }
     return services.use {
-        TelegramService(env.profile, paths.telegram, it, System.getProperty("autopost.version") ?: "dev", loadEngine).use { telegram ->
+        TelegramService(env.profile, paths.telegram, it, appVersion(), loadEngine).use { telegram ->
             val results = runBlocking { telegram.removeAllAccounts(allowWithoutLogout = false) }
             results.forEach { (id, result) -> report("Account $id: $result") }
             if (results.values.all { r -> r is RemoveResult.Removed }) RemoveSessionsExit.DONE else RemoveSessionsExit.SOME_KEPT
         }
+    }
+}
+
+/**
+ * The whole `--remove-all-sessions` command. The check for an existing database comes before the single-instance
+ * lock, because taking the lock creates the data folder, and this command must create nothing on a PC where the app
+ * was never set up. It refuses while the app is open, because the open app holds the session files.
+ */
+fun removeSessionsCommand(
+    env: AppEnvironment,
+    loadEngine: () -> Outcome<TdJsonEngine, TdLoadError> = ::loadBundledTdjson,
+    report: (String) -> Unit = ::println,
+): Int {
+    if (!env.paths.database.database.exists()) {
+        report("Nothing to remove: the app was never set up here.")
+        return RemoveSessionsExit.DONE
+    }
+    return when (val role = SingleInstance.acquire(env.paths.base) {}) {
+        is InstanceRole.Secondary -> {
+            report("autopost is open. Close it, then run this again.")
+            RemoveSessionsExit.APP_RUNNING
+        }
+        is InstanceRole.Primary -> role.use { removeAllSessions(env, loadEngine, report) }
     }
 }

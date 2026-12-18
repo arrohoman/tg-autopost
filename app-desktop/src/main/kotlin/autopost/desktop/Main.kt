@@ -71,7 +71,6 @@ fun main(args: Array<String>) {
 private const val SELF_CHECK_ARG = "--self-check"
 private const val REMOVE_SESSIONS_ARG = "--remove-all-sessions"
 
-/** For the uninstaller. Refuses while the app is open, because the open app holds the session files. */
 private fun removeSessionsCommand(): Int {
     val profile = BuildProfile.parse(System.getProperty(BuildProfile.SYSTEM_PROPERTY))
     val baseDir = AppDirs.baseDir(
@@ -80,15 +79,7 @@ private fun removeSessionsCommand(): Int {
         override = System.getProperty(AppDirs.DATA_DIR_PROPERTY),
         userHome = System.getProperty("user.home"),
     )
-    return when (val role = SingleInstance.acquire(baseDir) {}) {
-        is InstanceRole.Secondary -> {
-            println("autopost is open. Close it, then run this again.")
-            RemoveSessionsExit.APP_RUNNING
-        }
-        is InstanceRole.Primary -> role.use {
-            removeAllSessions(AppEnvironment(AppPaths(baseDir), profile, Clock.systemUTC(), platformProtector()))
-        }
-    }
+    return removeSessionsCommand(AppEnvironment(AppPaths(baseDir), profile, Clock.systemUTC(), platformProtector()))
 }
 
 /**
@@ -137,8 +128,6 @@ private class AppLaunch(
     val paths: AppPaths,
     val telegram: TelegramService?,
 )
-
-private fun appVersion(): String = System.getProperty("autopost.version") ?: "dev"
 
 private fun runApp(launch: AppLaunch, activations: SharedFlow<Unit>, requestFocus: () -> Unit) {
     val profile = launch.profile

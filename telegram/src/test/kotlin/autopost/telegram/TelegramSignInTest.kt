@@ -79,7 +79,7 @@ class TelegramSignInTest {
     private fun logText(): String = dir.resolve("logs").listDirectoryEntries().joinToString("\n") { it.readText() }
 
     @Test
-    fun `parameters are sent once TDLib asks, honestly and on the test DC`() = runTest {
+    fun `parameters are sent once TDLib asks, honestly and on the test DC`(): Unit = runTest {
         val h = harness()
         h.client.pushAuthState("authorizationStateWaitTdlibParameters")
         runCurrent()
@@ -100,7 +100,7 @@ class TelegramSignInTest {
     }
 
     @Test
-    fun `phone, code and password lead to ready and the account id`() = runTest {
+    fun `phone, code and password lead to ready and the account id`(): Unit = runTest {
         val client = FakeTdClient { req ->
             if (req.type == "getMe") {
                 TdResponse.Ok(
@@ -160,7 +160,7 @@ class TelegramSignInTest {
     }
 
     @Test
-    fun `actions for another step are refused without sending`() = runTest {
+    fun `actions for another step are refused without sending`(): Unit = runTest {
         val h = harness()
         h.client.pushAuthState("authorizationStateWaitPhoneNumber")
         runCurrent()
@@ -169,7 +169,7 @@ class TelegramSignInTest {
     }
 
     @Test
-    fun `telegram errors are shown to the person`() = runTest {
+    fun `telegram errors are shown to the person`(): Unit = runTest {
         val client = FakeTdClient { req ->
             if (req.type == "checkAuthenticationCode") TdResponse.Error(400, "PHONE_CODE_INVALID") else FakeTdClient.ok()
         }
@@ -184,7 +184,7 @@ class TelegramSignInTest {
     }
 
     @Test
-    fun `registration stops the sign-in and closes the client`() = runTest {
+    fun `registration stops the sign-in and closes the client`(): Unit = runTest {
         val h = harness()
         listOf("authorizationStateWaitPhoneNumber", "authorizationStateWaitCode", "authorizationStateWaitRegistration").forEach {
             h.client.pushAuthState(it)
@@ -197,7 +197,7 @@ class TelegramSignInTest {
     }
 
     @Test
-    fun `premium purchase stops the sign-in and closes the client`() = runTest {
+    fun `premium purchase stops the sign-in and closes the client`(): Unit = runTest {
         val h = harness()
         listOf("authorizationStateWaitPhoneNumber", "authorizationStateWaitPremiumPurchase").forEach { h.client.pushAuthState(it) }
         runCurrent()
@@ -207,7 +207,7 @@ class TelegramSignInTest {
     }
 
     @Test
-    fun `a session closed elsewhere pauses the account`() = runTest {
+    fun `a session closed elsewhere pauses the account`(): Unit = runTest {
         val h = harness()
         listOf(
             "authorizationStateWaitTdlibParameters",
@@ -222,7 +222,7 @@ class TelegramSignInTest {
     }
 
     @Test
-    fun `the owner's sign-out is a normal sign-out`() = runTest {
+    fun `the owner's sign-out is a normal sign-out`(): Unit = runTest {
         val h = harness()
         listOf("authorizationStateWaitTdlibParameters", "authorizationStateReady").forEach { h.client.pushAuthState(it) }
         runCurrent()
@@ -235,7 +235,7 @@ class TelegramSignInTest {
     }
 
     @Test
-    fun `an unexpected step holds the account and closes the client`() = runTest {
+    fun `an unexpected step holds the account and closes the client`(): Unit = runTest {
         val h = harness()
         listOf("authorizationStateWaitTdlibParameters", "authorizationStateReady", "authorizationStateWaitCode").forEach {
             h.client.pushAuthState(it)

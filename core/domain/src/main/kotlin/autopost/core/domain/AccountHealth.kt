@@ -70,6 +70,50 @@ enum class PauseReason {
 
     /** The session was ended from another device or by Telegram. Signing in again does not resume it; a person does. */
     SESSION_ENDED,
+
+    /** The same Telegram account is already added as another slot. One account never holds two slots (guardrail 4). */
+    DUPLICATE_ACCOUNT,
+}
+
+/**
+ * The pause state machine. An account is either running or paused for one reason. A pause the owner chose is the
+ * weakest: a warning, a low score, an ended session or a duplicate replaces it, so the owner sees the real reason
+ * and not "paused by you". Any other pause keeps its first reason. Only a person leaves the paused state (resume).
+ */
+object PauseTransitions {
+    /** The reason the account is paused for after a pause is requested, given how it was paused before (null = running). */
+    fun after(current: PauseReason?, requested: PauseReason): PauseReason = when {
+        current == null -> requested
+        current == PauseReason.OWNER -> requested
+        else -> current
+    }
+}
+
+/** The states an account row can be in. The first six come from the sign-in; the row is kept after REMOVED. */
+enum class AccountStatus {
+    NEW,
+    SIGNING_IN,
+    READY,
+    STOPPED,
+    SIGNED_OUT,
+    SIGNED_OUT_ELSEWHERE,
+
+    /** Gone for good: files and key deleted, groups and permission records keep their history. Never leaves this state. */
+    REMOVED,
+}
+
+object AccountStatusTransitions {
+    val allowed: Map<AccountStatus, Set<AccountStatus>> = AccountStatus.entries.associateWith { from ->
+        when (from) {
+            AccountStatus.REMOVED -> emptySet()
+            // Nothing goes back to NEW: an account that has been used is never new again.
+            else -> AccountStatus.entries.toSet() - AccountStatus.NEW - from
+        }
+    }
+
+    fun isAllowed(from: AccountStatus, to: AccountStatus): Boolean = from == to || to in allowed.getValue(from)
+
+    fun parse(name: String): AccountStatus? = AccountStatus.entries.firstOrNull { it.name == name }
 }
 
 /** Account limits. */

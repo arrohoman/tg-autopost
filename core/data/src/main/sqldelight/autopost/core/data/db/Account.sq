@@ -27,7 +27,10 @@ setStatus:
 UPDATE account SET status = ?, updated_at_ms = ? WHERE id = ?;
 
 setTelegramUserId:
-UPDATE account SET telegram_user_id = ?, updated_at_ms = ? WHERE id = ?;
+UPDATE account SET telegram_user_id = ?, updated_at_ms = ? WHERE id = ? AND status != 'REMOVED';
+
+activeByTelegramUser:
+SELECT id FROM account WHERE telegram_user_id = ? AND status != 'REMOVED';
 
 setFolder:
 UPDATE account SET session_folder = ?, updated_at_ms = ? WHERE id = ?;

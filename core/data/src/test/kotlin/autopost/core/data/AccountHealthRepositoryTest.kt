@@ -35,7 +35,7 @@ class AccountHealthRepositoryTest {
         (accounts.add(label, "owner") { "telegram/account-$it" } as Outcome.Ok).value.id
 
     @Test
-    fun `a spam limit pauses the account at once and the card shows the warning`() = withKit { k ->
+    fun `a spam limit pauses the account at once and the card shows the warning`(): Unit = withKit { k ->
         val id = k.newAccount()
         assertNull(k.health.record(id, HealthEventType.ADMIN_DELETION, "post 1", "telegram"))
         val pause = k.health.record(id, HealthEventType.SPAM_LIMIT, "PEER_FLOOD", "telegram")
@@ -51,7 +51,7 @@ class AccountHealthRepositoryTest {
     }
 
     @Test
-    fun `deletions pause only when the score falls below 50`() = withKit { k ->
+    fun `deletions pause only when the score falls below 50`(): Unit = withKit { k ->
         val id = k.newAccount()
         repeat(10) { assertNull(k.health.record(id, HealthEventType.ADMIN_DELETION, "d$it", "telegram"), "deletion $it") }
         assertEquals(50, k.health.score(id))
@@ -61,7 +61,7 @@ class AccountHealthRepositoryTest {
     }
 
     @Test
-    fun `resume is refused while the score is low and allowed once it recovers`() = withKit { k ->
+    fun `resume is refused while the score is low and allowed once it recovers`(): Unit = withKit { k ->
         val id = k.newAccount()
         k.health.record(id, HealthEventType.SPAM_LIMIT, "PEER_FLOOD", "telegram")
         k.health.record(id, HealthEventType.SPAM_LIMIT, "PEER_FLOOD", "telegram")
@@ -82,16 +82,20 @@ class AccountHealthRepositoryTest {
     }
 
     @Test
-    fun `the owner can pause and resume, and a second pause keeps the first reason`() = withKit { k ->
+    fun `a pause by the owner gives way to a real reason, and other pauses keep their first reason`(): Unit = withKit { k ->
         val id = k.newAccount()
         k.health.pause(id, PauseReason.OWNER, "owner")
         k.health.record(id, HealthEventType.SPAM_LIMIT, "PEER_FLOOD", "telegram")
-        assertEquals(PauseReason.OWNER, k.health.card(id).pause?.reason)
+        assertEquals(PauseReason.WARNING, k.health.card(id).pause?.reason)
+        assertTrue(k.audit.recent(100).any { it.action == "account.pause_reason_changed" && it.detail == "OWNER to WARNING" })
+
+        k.health.pause(id, PauseReason.OWNER, "owner")
+        assertEquals(PauseReason.WARNING, k.health.card(id).pause?.reason, "the owner cannot hide a warning again")
         assertEquals(1, k.audit.recent(100).count { it.action == "account.paused" })
     }
 
     @Test
-    fun `health events cannot be edited or deleted`() = withKit { k ->
+    fun `health events cannot be edited or deleted`(): Unit = withKit { k ->
         val id = k.newAccount()
         k.health.record(id, HealthEventType.ADMIN_DELETION, "d", "telegram")
         assertFailsWith<SQLException> { k.db.driver.execute(null, "UPDATE account_health_event SET event_type = 'ADMIN_DELETION'", 0) }
@@ -100,7 +104,7 @@ class AccountHealthRepositoryTest {
     }
 
     @Test
-    fun `group count comes from the communities of that account only`() = withKit { k ->
+    fun `group count comes from the communities of that account only`(): Unit = withKit { k ->
         val a = k.newAccount("A")
         val b = k.newAccount("B")
         k.db.database.communityQueries.insert(a, -1001, "G1", null, "supergroup", "Asia/Dhaka", 0, 0)
@@ -110,7 +114,7 @@ class AccountHealthRepositoryTest {
     }
 
     @Test
-    fun `at most ten accounts, and a removed account frees a place without losing its groups`() = withKit { k ->
+    fun `at most ten accounts, and a removed account frees a place without losing its groups`(): Unit = withKit { k ->
         val ids = (1..AccountLimits.MAX_ACCOUNTS).map { k.newAccount("Account $it") }
         k.db.database.communityQueries.insert(ids[0], -1001, "Keeps its group", null, "supergroup", "Asia/Dhaka", 0, 0)
         assertIs<AccountLimitReached>((k.accounts.add("Eleventh", "owner") { "x" } as Outcome.Err).error)
@@ -124,5 +128,78 @@ class AccountHealthRepositoryTest {
         // The group stays with the removed account: groups never move to another account (guardrail 4).
         assertEquals(ids[0], k.db.database.communityQueries.selectByChatId(-1001).executeAsOne().account_id)
         assertTrue(k.audit.recent(100).any { it.action == "account.removed" })
+    }
+
+    private fun Kit.signedInAs(id: Long, telegramUser: Long): LinkResult = health.linkTelegramUser(id, telegramUser, "telegram")
+
+    @Test
+    fun `removing and adding the same Telegram account again does not clear its warning or its pause`(): Unit = withKit { k ->
+        val first = k.newAccount("First")
+        assertEquals(LinkResult.Linked(inheritedFrom = null), k.signedInAs(first, 777))
+        k.health.record(first, HealthEventType.SPAM_LIMIT, "PEER_FLOOD", "telegram")
+        k.health.record(first, HealthEventType.SPAM_LIMIT, "PEER_FLOOD", "telegram")
+        assertEquals(ResumeResult.RefusedLowHealth(20), k.health.resume(first, "owner"))
+
+        k.accounts.markRemoved(first, "owner")
+        val again = k.newAccount("Again")
+        assertEquals(100, k.health.score(again), "a new slot starts clean until Telegram says who it is")
+        assertEquals(LinkResult.Linked(inheritedFrom = first), k.signedInAs(again, 777))
+
+        val card = k.health.card(again)
+        assertEquals(20, card.health)
+        assertEquals(PauseReason.WARNING, card.pause?.reason)
+        assertEquals(HealthEventType.SPAM_LIMIT, card.lastWarning?.type)
+        assertEquals(ResumeResult.RefusedLowHealth(20), k.health.resume(again, "owner"))
+        assertTrue(k.audit.recent(100).any { it.action == "account.health_inherited" })
+        // The removed slot's own history is untouched.
+        assertEquals(20, k.health.score(first))
+    }
+
+    @Test
+    fun `linking the same user again does not copy history twice`(): Unit = withKit { k ->
+        val first = k.newAccount()
+        k.signedInAs(first, 5)
+        k.health.record(first, HealthEventType.ADMIN_DELETION, "d", "telegram")
+        k.accounts.markRemoved(first, "owner")
+        val again = k.newAccount()
+        k.signedInAs(again, 5)
+        k.signedInAs(again, 5)
+        assertEquals(95, k.health.score(again))
+        assertEquals(5L, k.accounts.byId(again)?.telegramUserId)
+    }
+
+    @Test
+    fun `one Telegram account never holds two slots`(): Unit = withKit { k ->
+        val a = k.newAccount("A")
+        val b = k.newAccount("B")
+        assertEquals(LinkResult.Linked(null), k.signedInAs(a, 42))
+        assertEquals(LinkResult.Duplicate(existingAccountId = a), k.signedInAs(b, 42))
+        assertNull(k.accounts.byId(b)?.telegramUserId)
+        assertEquals(PauseReason.DUPLICATE_ACCOUNT, k.health.card(b).pause?.reason)
+        assertEquals(1, k.accounts.all().count { it.telegramUserId == 42L })
+    }
+
+    @Test
+    fun `a removed account cannot be revived by a late update`(): Unit = withKit { k ->
+        val id = k.newAccount()
+        k.signedInAs(id, 9)
+        k.accounts.markRemoved(id, "owner")
+        k.accounts.setStatus(id, "SIGNED_OUT", "telegram")
+        k.accounts.setTelegramUserId(id, 9)
+        assertEquals(LinkResult.AccountRemoved, k.signedInAs(id, 9))
+        assertEquals("REMOVED", k.accounts.byId(id)?.status)
+        assertNull(k.accounts.byId(id)?.telegramUserId)
+    }
+
+    @Test
+    fun `status changes follow the table`(): Unit = withKit { k ->
+        val id = k.newAccount()
+        k.accounts.setStatus(id, "READY", "telegram")
+        k.accounts.setStatus(id, "NEW", "telegram")
+        assertEquals("READY", k.accounts.byId(id)?.status, "nothing goes back to NEW")
+        k.accounts.setStatus(id, "NOT_A_STATUS", "telegram")
+        assertEquals("READY", k.accounts.byId(id)?.status)
+        k.accounts.setStatus(id, "SIGNED_OUT_ELSEWHERE", "telegram")
+        assertEquals("SIGNED_OUT_ELSEWHERE", k.accounts.byId(id)?.status)
     }
 }

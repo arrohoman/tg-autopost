@@ -34,6 +34,7 @@ import autopost.core.domain.AccountAuthStatus
 import autopost.core.domain.AccountHealth
 import autopost.core.domain.AccountLimits
 import autopost.core.domain.Outcome
+import autopost.core.domain.PauseReason
 import autopost.core.domain.SignInState
 import autopost.telegram.SignInError
 import autopost.telegram.TelegramSignIn
@@ -46,6 +47,7 @@ private fun startProblemText(problem: SignInStartProblem): String? = when (probl
     SignInStartProblem.NoApiKeys -> null
     is SignInStartProblem.TdlibMissing -> Strings.format("accounts.tdlibMissing", problem.reason)
     SignInStartProblem.SecretStoreFailed -> Strings["accounts.secretStoreFailed"]
+    SignInStartProblem.AccountRemoved -> Strings["accounts.removed"]
 }
 
 /** The accounts on the home screen: a card each, Add account, the API keys button and the uninstall section. */
@@ -86,7 +88,14 @@ fun AccountsSection(telegram: TelegramService) {
                 onSignIn = { open(card.account.id) },
                 onAction = { dialog = it },
                 onPause = { telegram.pauseAccount(card.account.id) },
-                onResume = { dialog = AccountDialog.Resume(card.account.id, telegram.resumeAccount(card.account.id)) },
+                onResume = {
+                    // After a Telegram warning the person is asked first; the card already shows why it was paused.
+                    dialog = if (card.pause?.reason == PauseReason.WARNING) {
+                        AccountDialog.ConfirmResumeAfterWarning(card.account.id)
+                    } else {
+                        AccountDialog.Resume(card.account.id, telegram.resumeAccount(card.account.id))
+                    }
+                },
             )
         }
         AddAccountRow(
@@ -149,6 +158,8 @@ sealed interface AccountDialog {
     data class Info(val message: String) : AccountDialog
 
     data class Resume(val accountId: Long, val result: ResumeResult) : AccountDialog
+
+    data class ConfirmResumeAfterWarning(val accountId: Long) : AccountDialog
 }
 
 @Composable
@@ -322,6 +333,13 @@ private fun AccountDialogs(telegram: TelegramService, dialog: AccountDialog, car
             onDismiss = null,
         )
         is AccountDialog.Resume -> ResumeNotice(dialog.result, onClose = { onChange(null) })
+        is AccountDialog.ConfirmResumeAfterWarning -> Confirm(
+            title = Strings["accounts.resume.warning.title"],
+            body = Strings["accounts.resume.warning.body"],
+            confirmLabel = Strings["accounts.resume.warning.confirm"],
+            onConfirm = { onChange(AccountDialog.Resume(dialog.accountId, telegram.resumeAccount(dialog.accountId))) },
+            onDismiss = { onChange(null) },
+        )
     }
 }
 

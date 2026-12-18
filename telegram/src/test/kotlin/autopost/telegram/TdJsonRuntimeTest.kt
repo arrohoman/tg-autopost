@@ -57,7 +57,7 @@ class TdJsonRuntimeTest {
     }
 
     @Test
-    fun `replies reach the request that asked and updates reach their own client`() = runBlocking {
+    fun `replies reach the request that asked and updates reach their own client`(): Unit = runBlocking {
         val engine = FakeEngine()
         TdJsonRuntime(engine).use { runtime ->
             val a = runtime.newClient()

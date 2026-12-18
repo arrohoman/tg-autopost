@@ -35,7 +35,7 @@ class TestDcSignInTest {
     lateinit var dir: Path
 
     @Test
-    fun `a test account signs in and out on the test DC`() = runBlocking {
+    fun `a test account signs in and out on the test DC`(): Unit = runBlocking {
         val dll = System.getProperty("autopost.tdjson")
         val apiId = System.getenv("TG_TEST_API_ID")?.toIntOrNull()
         val apiHash = System.getenv("TG_TEST_API_HASH")

@@ -18,6 +18,10 @@ internal class ScriptedEngine : TdJsonEngine {
 
     /** When false, logOut is accepted but the session never ends, as with a network that is down. */
     @Volatile var logOutEnds: Boolean = true
+
+    /** Which Telegram user a client turns out to be (answer to getMe). */
+    @Volatile var userIdFor: (clientId: Int) -> Long = { 9000L + it }
+    private val parametersSet = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
     private val ids = AtomicInteger()
     private val started = mutableSetOf<Int>()
     private val out = LinkedBlockingQueue<String>()
@@ -29,15 +33,23 @@ internal class ScriptedEngine : TdJsonEngine {
         val req = Json.parseToJsonElement(request).jsonObject
         val type = req["@type"]!!.jsonPrimitive.content
         val extra = req["@extra"]!!.jsonPrimitive.content
-        when (type) {
-            "getMe" -> out.put("""{"@type":"user","id":${9000 + clientId},"@extra":"$extra","@client_id":$clientId}""")
+        when {
+            // As in real TDLib, almost nothing works until the parameters are set.
+            type !in BEFORE_PARAMETERS && clientId !in parametersSet ->
+                out.put(error(clientId, extra, "Initialization parameters are needed: call setTdlibParameters first"))
+            type == "getMe" -> out.put("""{"@type":"user","id":${userIdFor(clientId)},"@extra":"$extra","@client_id":$clientId}""")
             else -> out.put("""{"@type":"ok","@extra":"$extra","@client_id":$clientId}""")
         }
         if (started.add(clientId)) auth(clientId, "authorizationStateWaitTdlibParameters")
         when {
-            type == "setTdlibParameters" -> auth(clientId, "authorizationStateReady")
+            type == "setTdlibParameters" -> {
+                parametersSet += clientId
+                auth(clientId, "authorizationStateReady")
+            }
             type == "close" -> listOf("Closing", "Closed").forEach { auth(clientId, "authorizationState$it") }
-            type == "logOut" && logOutEnds -> listOf("LoggingOut", "Closing", "Closed").forEach { auth(clientId, "authorizationState$it") }
+            type == "logOut" && logOutEnds && clientId in parametersSet -> listOf("LoggingOut", "Closing", "Closed").forEach {
+                auth(clientId, "authorizationState$it")
+            }
         }
     }
 
@@ -52,4 +64,11 @@ internal class ScriptedEngine : TdJsonEngine {
     override fun execute(request: String): String? = """{"@type":"ok"}"""
 
     override fun setLogSink(maxVerbosity: Int, sink: (verbosity: Int, message: String) -> Unit) = Unit
+
+    private fun error(clientId: Int, extra: String, message: String) =
+        """{"@type":"error","code":400,"message":"$message","@extra":"$extra","@client_id":$clientId}"""
+
+    private companion object {
+        val BEFORE_PARAMETERS = setOf("getOption", "setTdlibParameters", "close")
+    }
 }

@@ -5,6 +5,7 @@ import autopost.core.domain.AccountHealth
 import autopost.core.domain.HealthEvent
 import autopost.core.domain.HealthEventType
 import autopost.core.domain.PauseReason
+import autopost.core.domain.PauseTransitions
 import autopost.core.domain.ResumeDecision
 import autopost.core.domain.ResumeRules
 import java.time.Clock
@@ -23,6 +24,15 @@ data class AccountCard(
     val postsToday: Int,
     val lastWarning: LastWarning?,
 )
+
+sealed interface LinkResult {
+    data class Linked(val inheritedFrom: Long?) : LinkResult
+
+    /** The same Telegram account is already added as slot [existingAccountId]. This slot is paused and not linked. */
+    data class Duplicate(val existingAccountId: Long) : LinkResult
+
+    data object AccountRemoved : LinkResult
+}
 
 sealed interface ResumeResult {
     data object Resumed : ResumeResult
@@ -109,8 +119,58 @@ class AccountHealthRepository(
     }
 
     private fun pauseInside(accountId: Long, reason: PauseReason, actor: String) {
-        if (pauseOf(accountId) != null) return
-        db.accountHealthQueries.pause(accountId, reason.name, clock.instant().toEpochMilli())
-        audit.append(actor, "account.paused", "account:$accountId", reason.name)
+        val current = pauseOf(accountId)
+        val next = PauseTransitions.after(current?.reason, reason)
+        when {
+            current == null -> {
+                db.accountHealthQueries.pause(accountId, next.name, clock.instant().toEpochMilli())
+                audit.append(actor, "account.paused", "account:$accountId", next.name)
+            }
+            next != current.reason -> {
+                // A pause the owner chose gives way to the real reason, so the owner is told about it.
+                db.accountHealthQueries.changePauseReason(next.name, accountId)
+                audit.append(actor, "account.pause_reason_changed", "account:$accountId", "${current.reason} to $next")
+            }
+        }
+    }
+
+    /**
+     * Ties a freshly signed-in Telegram user to its slot.
+     * - The user is already in another active slot: this slot is paused as a duplicate and not linked, so one Telegram
+     *   account never holds two slots (guardrail 4).
+     * - The user was removed before: its health history and pause come back with it, so removing and adding the same
+     *   account again never clears a warning (guardrail 3).
+     */
+    fun linkTelegramUser(accountId: Long, telegramUserId: Long, actor: String): LinkResult = DbLock.run {
+        db.transactionWithResult {
+            val account = accounts.byId(accountId)
+            val other = accounts.activeIdForTelegramUser(telegramUserId)
+            val removedId = db.accountHealthQueries.removedFor(telegramUserId).executeAsOneOrNull()
+            when {
+                account == null || account.status == REMOVED -> LinkResult.AccountRemoved
+                other != null && other != accountId -> {
+                    pauseInside(accountId, PauseReason.DUPLICATE_ACCOUNT, actor)
+                    audit.append(actor, "account.duplicate", "account:$accountId", "same Telegram account as account:$other")
+                    LinkResult.Duplicate(other)
+                }
+                else -> {
+                    // Only the first time this slot meets this Telegram user.
+                    val inheritId = removedId?.takeIf { account.telegramUserId != telegramUserId }
+                    if (inheritId != null) inheritFrom(inheritId, accountId, actor)
+                    accounts.setTelegramUserId(accountId, telegramUserId)
+                    LinkResult.Linked(inheritedFrom = inheritId)
+                }
+            }
+        }
+    }
+
+    private fun inheritFrom(removedId: Long, accountId: Long, actor: String) {
+        db.accountHealthQueries.copyEvents(accountId, removedId)
+        db.accountHealthQueries.copyPause(accountId, removedId)
+        audit.append(actor, "account.health_inherited", "account:$accountId", "from removed account:$removedId")
+    }
+
+    private companion object {
+        const val REMOVED = "REMOVED"
     }
 }

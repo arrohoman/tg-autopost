@@ -71,7 +71,7 @@ sealed interface StartupResult {
 }
 
 /** The app's folders under its data folder. */
-class AppPaths(base: Path) {
+class AppPaths(val base: Path) {
     val logs: Path = base.resolve("logs")
     val secrets: Path = base.resolve("secrets")
     val telegram: Path = base.resolve("telegram")
@@ -135,3 +135,6 @@ private fun messageKeyFor(error: DatabaseError): String = when (error) {
     is DatabaseError.MigrationFailed -> "startup.error.migrationFailed"
     is DatabaseError.Failed -> "startup.error.databaseFailed"
 }
+
+/** The version this build says it is. Telegram is told it too, as part of the honest app name (guardrail 9). */
+internal fun appVersion(): String = System.getProperty("autopost.version") ?: "dev"

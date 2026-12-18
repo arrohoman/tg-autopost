@@ -30,7 +30,7 @@ class EncryptedDatabaseTest {
             assertEquals(
                 listOf(
                     "account", "account_health_event", "account_pause", "app_lock", "audit_log", "community", "contact",
-                    "permission", "rule", "settings", "team_member",
+                    "permission", "removed_account", "rule", "settings", "team_member",
                 ),
                 tables,
             )

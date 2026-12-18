@@ -19,8 +19,18 @@ BEGIN
     SELECT RAISE(ABORT, 'account_health_event is append-only');
 END;
 
+-- Which Telegram user a removed account was. Adding the same Telegram account again picks its health history and
+-- pause up from here, so removing and re-adding an account never clears a warning (guardrails 3 and 4).
+CREATE TABLE removed_account (
+    account_id INTEGER NOT NULL PRIMARY KEY REFERENCES account(id),
+    telegram_user_id INTEGER NOT NULL,
+    removed_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX removed_account_user ON removed_account(telegram_user_id);
+
 CREATE TABLE account_pause (
     account_id INTEGER NOT NULL PRIMARY KEY REFERENCES account(id),
-    reason TEXT NOT NULL CHECK (reason IN ('OWNER', 'WARNING', 'LOW_HEALTH', 'SESSION_ENDED')),
+    reason TEXT NOT NULL CHECK (reason IN ('OWNER', 'WARNING', 'LOW_HEALTH', 'SESSION_ENDED', 'DUPLICATE_ACCOUNT')),
     paused_at_ms INTEGER NOT NULL
 );
