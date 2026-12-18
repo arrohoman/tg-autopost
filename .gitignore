@@ -1,0 +1,17 @@
+.gradle/
+build/
+.kotlin/
+.idea/
+*.iml
+local.properties
+out/
+__pycache__/
+*.pyc
+.pytest_cache/
+# Never commit secrets or sessions
+*.env
+.env*
+secrets/
+tdlib-db/
+.venv/
+*.egg-info/

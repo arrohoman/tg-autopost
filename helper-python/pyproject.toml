@@ -1,0 +1,13 @@
+[project]
+name = "autopost-helper"
+version = "0.0.1"
+description = "autopost Python helper: talks to the Kotlin app over JSON lines on stdin/stdout, no network port."
+requires-python = ">=3.12"
+# Pinned libraries (requests, beautifulsoup4, lxml, feedparser, Pillow, lingua) arrive in Sprint 5.
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest==8.3.4"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

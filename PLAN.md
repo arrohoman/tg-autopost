@@ -1,0 +1,201 @@
+# PLAN.md: build plan in phases and sprints
+
+Source of truth: the Claude Doc "Telegram auto-post app: policy check and plan" (product rules) and CLAUDE.md (stack, conventions, guardrails). Sprints are two weeks each and run in order; a sprint starts only when the previous sprint's acceptance criteria pass. Tick items as they land.
+
+Nothing reaches a real Telegram group before Sprint 11, and even then only after the owner switches a destination from dry run to live.
+
+## Starting values (confirmed by the owner, 2026-12-18)
+
+These live in one `Defaults.kt` as first-run values. Every one of them is editable by the owner in Settings (Settings screen, owner only, each change written to the audit log), and changes apply to new destinations and new posts from then on:
+
+- Staff permissions: the default permission table (Sprint 8), editable per role and per person in Settings.
+- New destination defaults: 1 post a day, 4 a week, 24-hour gap, 10:00 to 21:00 local time, both post types, links off. Editable in Settings; each destination's Rules tab can still override within the ceilings.
+- Telegram approval: every post is approved by a person. Owner (admin) and Moderator approve posts by default; Staff do not approve unless the owner grants it in Settings. Auto-approve from templates stays off by default (owner can enable per destination).
+- Dry run: a new destination stays in dry run until the owner switches it to live.
+- 30% price-jump threshold and the join limit (5 a day), editable in Settings within the CLAUDE.md ceilings.
+
+## Which Claude model builds each sprint
+
+To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-sonnet-5-5`) does well-specified UI, CRUD, wiring and tests. Opus 5.5 (`claude-opus-5-5`) does work where a mistake is costly or the design is hard: security, concurrency, native builds, sending, pacing and the safety rules. Opus 5.5 also reviews every Sonnet sprint's diff against CLAUDE.md's guardrails before the sprint is ticked. If a Sonnet sprint fails its acceptance twice, hand it to Opus 5.5.
+
+| Sprint | Lead model | Why |
+|---|---|---|
+| 0 Repo, build and CI | Sonnet 5.5 | Standard Gradle and CI setup |
+| 1 Database, secrets, logging | Opus 5.5 | Encryption, DPAPI, log redaction |
+| 2 TDLib build and sign-in | Opus 5.5 | Native build, JNI, auth state machine |
+| 3 Accounts screen | Sonnet 5.5 | UI on top of Sprint 2 |
+| 4 Communities, permissions, Rules tab | Opus 5.5 | Ceiling logic and permission records (guardrails) |
+| 5 Python helper and product catalog | Sonnet 5.5 | Scraping and CRUD to a clear spec |
+| 6 Templates and images | Sonnet 5.5 | Rendering pipeline, well specified |
+| 7 AI writer and languages | Opus 5.5 | Prompt rules, no-price validator, language detection |
+| 8 Approval queue, preview, roles | Sonnet 5.5 | UI-heavy; Opus reviews the permission matrix |
+| 9 Approval bot | Opus 5.5 | Pairing, auth and first-decision-wins |
+| 10 Scheduler, post states, dry run | Opus 5.5 | State machine, send keys, concurrency |
+| 11 Live Telegram sending | Opus 5.5 | Real sends, pacing, flood-wait handling |
+| 12 Find and join groups | Sonnet 5.5 | Bot queries and UI; Opus reviews join pacing |
+| 13 Built-in browser, assisted posting | Sonnet 5.5 | JCEF UI; Opus reviews no-scripted-posting rule |
+| 14 Dashboard, metrics, CRM | Sonnet 5.5 | Screens and queries |
+| 15 Install, update, backup, first run | Opus 5.5 | Signing, migrations, encrypted backups |
+| 16 Hardening and release candidate | Opus 5.5 | Load, failure and security review |
+
+---
+
+## Phase 0: Foundation
+
+### Sprint 0: Repo, build and CI
+- **Goal:** an empty app window builds and runs on Windows from CI.
+- **Scope:** Gradle multi-module layout from CLAUDE.md, version catalog, Compose Desktop window with tray icon, single-instance lock (second copy brings the first forward), detekt and ktlint, CI on Windows and Linux, dev profile with dry run forced on.
+- **Modules:** all module skeletons, `app-desktop`.
+- **Acceptance:** `./gradlew build` green in CI; app opens, shows tray icon; a second launch focuses the first window.
+- **Tests:** single-instance lock test; CI fails on lint errors.
+- **Done (2026-12-18, built on Opus 5.5):**
+  - [x] Gradle multi-module layout from CLAUDE.md (14 modules), version catalog, Gradle 9.3.1 wrapper, JDK 21 toolchain and daemon
+  - [x] Compose Desktop window with tray icon (Open, Quit) and dry-run banner
+  - [x] Single-instance lock: OS file lock plus signal folder, no network port; a second launch restores and focuses the first window
+  - [x] detekt (including type-aware `detektMain`, so `!!` fails the build) and ktlint wired into `check`
+  - [x] CI workflow for Linux (build, lint, tests, pytest) and Windows (build, tests, dev-profile MSI artifact)
+  - [x] Dev profile with dry run forced on (`BuildProfile`, `DryRunPolicy` in `core/domain`); only `-Pautopost.release=true` makes a release build
+  - [x] Tests: single-instance lock (same JVM and a second process), dry-run policy, app folders; lint gate checked by hand (build fails on a `!!` and on ktlint errors)
+  - [ ] `./gradlew build` green **in CI**: the workflow is written but has not run yet, because this folder is not a git repository with a GitHub remote. Locally `./gradlew build` and `packageMsi` pass on Windows 11.
+
+### Sprint 1: Database, secrets, logging
+- **Goal:** encrypted storage and safe logs that every later sprint uses.
+- **Scope:** SQLDelight with SQLCipher; first schema (Account, Community, Permission, Contact, Rule, Team member, Audit log, Settings); migration runner with automatic backup before migrating; DPAPI `SecretStore` and `Secret` type; rotating logs (10 MB x 5) for app, helper and TDLib; redaction of phone numbers, tokens and keys; app PIN lock; injected `Clock`, UTC storage.
+- **Modules:** `core/data`, `core/secrets`, `core/logging`, `core/domain`.
+- **Acceptance:** database file can't be opened without the key; secrets never appear in logs (redaction test); a migration from v1 to v2 runs and leaves a backup.
+- **Tests:** migration tests, redaction tests, append-only audit log test (update and delete refused).
+
+---
+
+## Phase 1: Telegram core
+
+### Sprint 2: TDLib build and sign-in
+- **Goal:** sign in one account on Telegram's test environment.
+- **Scope:** pinned TDLib version built for Windows x64 with JNI (`native/tdlib`); `TdClient` wrapper with coroutine API; one client per account with its own folder and DPAPI-protected database key; every sign-in state (phone, code, password, email address, email code, other-device confirmation, registration = stop, Premium purchase = stop, ready, logging out, closed); honest device and app name; sign-in screen says the app uses the Telegram API.
+- **Modules:** `telegram`, `native/tdlib`, `app-desktop`.
+- **Acceptance:** a test account signs in and out on the test DC; registration state stops with a message; session closed elsewhere pauses the account and shows Sign in again.
+- **Tests:** sign-in state machine unit tests with `FakeTdClient`; one integration test on the test DC (manual trigger in CI).
+
+### Sprint 3: Accounts screen
+- **Goal:** manage up to 10 accounts.
+- **Scope:** add, pause, resume, sign out, Remove account (logs out and deletes the folder); account card with status, health score, groups, posts today, last warning; uninstall offers to remove all sessions; health score formula (start 100, -40 spam limit, -20 removal or ban, -5 per admin deletion within a day, +1 per clean day, pause below 50).
+- **Modules:** `telegram`, `core/domain`, `app-desktop`.
+- **Acceptance:** 10 test accounts run side by side, each on its own thread and folder; removing one leaves no files.
+- **Tests:** health score unit tests; remove-account file cleanup test.
+
+### Sprint 4: Communities, permissions and Rules tab
+- **Goal:** destinations exist with permission records and rules, and the ceiling logic is proven.
+- **Scope:** Communities list from each account's joined groups, matched by chat ID; supergroup upgrade moves the record; permission record (required to leave "paused"); stages (Found, Joined, Permission asked, Posting, Rules ban ads, Not allowed, No reply); Rules tab with frequency, gap, post types, hours and days in the destination's time zone, language, product types, links, account, approval mode, posting mode, typing status; presets with overrides; strictest-rule-wins and admin-word locks; global ceilings.
+- **Modules:** `core/domain` (rules engine), `core/data`, `app-desktop`.
+- **Acceptance:** a destination without a permission record can never be planned; a value above a ceiling saves as the ceiling; an expired review date pauses the destination.
+- **Tests:** property tests for the rules engine (result is never looser than any input rule or ceiling); time zone and daylight-saving tests.
+
+---
+
+## Phase 2: Content pipeline
+
+### Sprint 5: Python helper and product catalog
+- **Goal:** products come in and are checked every 2 hours.
+- **Scope:** embeddable Python with pinned libraries; JSON-lines protocol with job id and time limit, restart on crash; intake from the owner's channel (agreed post format, edits and deletions tracked, duplicates skipped) and from listed websites or feeds (requests with ETag/Last-Modified, Beautiful Soup + lxml, feedparser); Product and Product history tables; content hash and offer hash (SHA-256); product states (Sold out at once, Restocked after 2 checks, Unknown after 3 failed loads, Delisted after 3 loads not found, Archived); 2-hourly check spread over the window, at most 4 sites at once and one request every 2 seconds per site; 30% price-jump hold that needs one confirmation; 24-hour failed-check alert hook.
+- **Modules:** `helper-python`, `pipeline`, `core/data`.
+- **Acceptance:** a price change adds a history row and never re-opens approval; a failed load never marks a product delisted; checks touch only listed sources.
+- **Tests:** product state machine tests; helper protocol tests (timeout, crash, restart); pytest for parsers with saved pages; hash tests.
+
+### Sprint 6: Templates and images
+- **Goal:** each product gets its image per template and language.
+- **Scope:** template file format (text boxes, font, size, colour, alignment, max width, mirrored RTL version, shrink to fit); Pillow rendering with libraqm and fribidi.dll; Noto fonts for all 10 languages; image key includes data hash; cleanup of unused files after 30 days; photo metadata removed.
+- **Modules:** `helper-python`, `pipeline`.
+- **Acceptance:** Bangla, Hindi, Urdu (Nastaliq) and Arabic render correctly; the same data reuses the same file; price-showing images re-render only when price changes.
+- **Tests:** golden-image tests per script; cache-key tests.
+
+### Sprint 7: AI writer and languages
+- **Goal:** one post text per product and language, with placeholders.
+- **Scope:** `DraftWriter` with Ollama, Gemini and Claude; model per language; prompt rules (real price, how to buy, no false claims, admin limits); placeholders only, never typed prices; glossary per language; English back-translation; writes only languages that an active destination uses; content hash change retires texts and drafts once per language; 3 redrafts then manual edit; language detection with lingua on the last 200 messages (totals only), 60% majority rule, admin's language wins, monthly recheck; romanised Bangla/Hindi/Urdu asks the owner.
+- **Modules:** `ai`, `pipeline`, `helper-python`.
+- **Acceptance:** no prices in model output (validator rejects digits next to currency); no message text stored from detection; cloud keys only from `SecretStore`.
+- **Tests:** placeholder validator tests; detection totals-only test; fake writer for pipeline tests.
+
+---
+
+## Phase 3: Approval
+
+### Sprint 8: Approval queue, preview panel, roles
+- **Goal:** people with the right role see exactly what will go out and approve it.
+- **Scope:** Ready post freeze (text version + template version); approval queue with keyboard shortcuts and batch approve by product and language; preview panel (one tab per platform, real image, text and back-translation, latest check numbers with their time, per-destination rules, all-languages grid, warnings: Telegram caption limit from TDLib, X 280, Facebook See more, missing link or image, failing checks, image language; over-limit caption blocks approval); roles Owner, Moderator, Staff with the default permission table (Owner and Moderator approve; Staff approval off unless granted); owner-only Settings screen to edit the permission table per role and per person, new-destination defaults, price-jump threshold and join limit, every change audit-logged; scope per person, optional no-self-approval, first decision wins; audit log with CSV export; auto-approve per destination, owner only.
+- **Modules:** `app-desktop`, `pipeline`, `core/domain`.
+- **Acceptance:** approval records who, when and the content hash; an approval after a rejection is refused; staff see no Edit button; by default staff see no Approve button; a Settings change to new-destination defaults applies to the next destination created and is in the audit log.
+- **Tests:** permission matrix tests for every role and action; first-decision-wins concurrency test; preview warning tests.
+
+### Sprint 9: Approval bot
+- **Goal:** the team approves from their phones safely.
+- **Scope:** bot token in `SecretStore`; pairing with a 6-digit code that lasts 10 minutes; bot answers only paired IDs, checks role and scope on every press; Telegram preview as the real photo and caption, mockup picture for other platforms, back-translation, Approve, Edit, Reject; buttons work only on posts still waiting; alerts per member; owner's daily summary; Pause all; failed-check daily alert with Keep posting, Pause, Archive; unpair in one click; token rotation keeps pairings.
+- **Modules:** `approvalbot`, `core/domain`.
+- **Acceptance:** an unpaired user gets no response; removing a member stops their buttons at once; old messages can't approve anything.
+- **Tests:** `FakeBotApi` tests for pairing, scope, stale buttons, concurrent presses.
+
+---
+
+## Phase 4: Scheduling and sending
+
+### Sprint 10: Scheduler, post states and dry run
+- **Goal:** the whole pipeline runs end to end with no real sends.
+- **Scope:** planner picks slots from Rules tabs for Active products and Unknown ones whose last stock was in stock; caps across all of an account's destinations; random gap; post states (Planned, Queued, Filled, Sending, Sent, Failed, Unknown, Held, Missed, Skipped, Expired, Cancelled, Closed) with time limits so nothing waits forever; send key unique index; fill price, stock, link and image at send time (last known price while checks fail; sold out skips the slot; delisted cancels); pre-flight check (membership, send rights, slow mode, permission date, account health); `DryRunSender` that writes "would send" with exact text and image to the send log; dry-run banner; new install, account and destination start in dry run; calendar and test-run timeline; missed posts after sleep wait for a person; keep-awake while queued.
+- **Modules:** `scheduler`, `core/domain`, `app-desktop`.
+- **Acceptance:** a simulated week with 10 accounts and 500 groups produces no cap, gap or ceiling breach and no duplicate send key; a sleep in the middle produces Missed posts, not a burst.
+- **Tests:** post state machine tests; scheduler property tests with `FakeClock`; full-day simulation with a sleep and a crash.
+
+### Sprint 11: Live Telegram sending
+- **Goal:** real posts on Telegram, only where the owner switched a destination live.
+- **Scope:** `TelegramSender` via TDLib with send-succeeded/failed updates; error table (FLOOD_WAIT_X waits that account, SLOWMODE_WAIT_X waits that post, PEER_FLOOD pauses account and points to @SpamBot, write-forbidden or ban pauses the group, media-forbidden holds and asks about text only, network errors retry 3 times with backoff then hold, anything else holds and alerts); typing status via sendChatAction for 3 to 6 seconds, cancelled on hold or failure; crash recovery (transactions, timers rebuilt on start, Sending posts checked in the chat then Sent or Held, Windows scheduled task restarts the app and the bot tells the owner); owner-only Go live switch per destination.
+- **Modules:** `scheduler`, `telegram`.
+- **Acceptance:** on the test DC, a full day with a forced crash mid-send produces no duplicate; every error code maps to its action; dev builds refuse live mode outside the test DC.
+- **Tests:** error mapping tests; crash-recovery integration test; guardrail tests that fail if any limit is loosened.
+
+---
+
+## Phase 5: Growth and other platforms
+
+### Sprint 12: Find and join groups
+- **Goal:** find candidate groups and join them one at a time.
+- **Scope:** filters (keywords, language, type, members, activity, sources); TDLib searchPublicChats and direct @username lookup; adapters for @SemagramBot, @en_SearchBot and @oSearchBot, each with an on/off switch and the date its terms were checked, one message per press, More for the next page, only @usernames and t.me links kept, ads dropped, every link re-looked-up through Telegram; result details for 20 on screen, cached 7 days; dedupe by chat ID with source badges; Join with account choice, 5 a day, 10 minutes apart, flood wait stops joining for the wait plus a day, CHANNELS_TOO_MUCH suggests leaving, join requests show Requested; the joining account becomes the owner; admin request drafts (one per group, one follow-up after 7 days, 5 a day, stop on PEER_FLOOD), each sent by a person pressing Send; stages up to Posting only with a permission record.
+- **Modules:** `groupsearch`, `telegram`, `app-desktop`.
+- **Acceptance:** no background bot queries; no Join all; a joined group never reaches the scheduler without a permission record.
+- **Tests:** bot reply parser tests with saved replies; join limiter tests; stage machine tests.
+
+### Sprint 13: Built-in browser for assisted posting
+- **Goal:** prepare Reddit, Quora, Facebook group and X posts for a person to post.
+- **Scope:** JCEF with one process and profile folder per account; sign-in by the person on each site; Post button unlocks only after caps and gaps pass; side panel with rules, permission, last post and Copy buttons; Log this post reads the current address and checks it's a post link; results asked a day later; Missed after posting hours; Remove account deletes the profile; honest user agent.
+- **Modules:** `browser`, `scheduler`, `app-desktop`.
+- **Acceptance:** code review confirms no script fills or submits forms and no simulated input on these sites; profiles never share cookies.
+- **Tests:** profile isolation test; a static check that fails the build if `browser` calls JCEF input or JavaScript-execution APIs on third-party pages.
+
+### Sprint 14: Dashboard, metrics and CRM screens
+- **Goal:** results and the rest of the CRM.
+- **Scope:** live sent, deletions (permanent deletes only, ignoring the app's own and auto-delete), reactions, views where available, replies, membership changes; recheck the last 7 days in small batches on start; deletion-rate flag; account health; Contacts, Campaigns, Inbox (replies typed by a person, AI may suggest); send-log export; destinations list, Due now, calendar, warnings.
+- **Modules:** `telegram`, `app-desktop`, `core/data`.
+- **Acceptance:** metrics recheck never triggers a flood wait in the load test.
+- **Tests:** metric update tests with `FakeTdClient`; batch pacing tests.
+
+---
+
+## Phase 6: Production release
+
+### Sprint 15: Install, update, backup, first run
+- **Goal:** a signed installer that sets itself up safely and recovers from problems.
+- **Scope:** signed MSI with bundled Java, Python and libraries, JCEF, TDLib and notices; fixed upgrade code; weekly update check, signature verified, install on next start, migrations after a backup; JCEF security update path; daily automatic backups (7 daily, 4 weekly, plus before each update), encrypted with the owner's backup password, monthly test restore with an alert on failure; restore brings back everything but sessions; first-run checklist (api_id, accounts, Ollama or cloud key, fonts, helper, approval bot pairing for the owner, each search bot started once, Meta token if used, backup folder; posting stays off until all pass, everything starts in dry run); support bundle with redaction; audit log archive after 2 years; EULA, privacy notice, model license check.
+- **Modules:** `installer`, `app-desktop`, `core/data`.
+- **Acceptance:** clean install on a fresh Windows 10 22H2 and 11 machine; upgrade from the previous build keeps data; a deleted database is restored from backup.
+- **Tests:** backup and restore round trip; update signature failure test; first-run checklist tests.
+
+### Sprint 16: Hardening and release candidate
+- **Goal:** proven at the target size and safe to hand to the owner.
+- **Scope:** load test in dry run with 10 accounts, 500 groups, 2,000 products in 10 languages (preview under 1 second, start under 10 seconds, 2-hourly check finishes inside the window); security review of secrets, logs, bot and browser; guardrail audit against CLAUDE.md; language test runs read by a native speaker; full-day test on the test DC with a sleep and a crash; owner beta on one account and one destination switched live.
+- **Acceptance:** all targets met; no open critical or high bug; owner signs off.
+
+---
+
+## v1.1 (after release)
+
+- Facebook Page posting through the Pages API (owner's Page only, token set up as in the plan's Meta app setup, Facebook-side scheduling, pause and fall back to assisted on token loss).
+- Tracked links for clicks and sales, per-group score, best time to post.
+- Later: Android companion, Bot mode for groups the owner runs, AI images. X and subreddits stay assisted unless the owner changes that decision.

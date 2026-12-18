@@ -1,0 +1,6 @@
+// Product catalog, product checks, post texts, images and ready posts (Sprints 5 to 8).
+dependencies {
+    implementation(project(":core:domain"))
+    implementation(project(":core:data"))
+    implementation(libs.kotlinx.coroutines.core)
+}

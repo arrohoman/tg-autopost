@@ -1,0 +1,42 @@
+# Builds on detekt's default config (buildUponDefaultConfig = true). Only differences are listed.
+# Any finding fails the build.
+
+build:
+  maxIssues: 0
+
+naming:
+  FunctionNaming:
+    ignoreAnnotated: ['Composable']
+  TopLevelPropertyNaming:
+    constantPattern: '[A-Z][A-Za-z0-9_]*'
+
+potential-bugs:
+  # CLAUDE.md: no `!!` outside tests.
+  UnsafeCallOnNullableType:
+    active: true
+    excludes: ['**/test/**']
+
+style:
+  # Same limit as ktlint in .editorconfig.
+  MaxLineLength:
+    maxLineLength: 140
+  MagicNumber:
+    excludes: ['**/test/**', '**/Defaults.kt']
+    ignorePropertyDeclaration: true
+    ignoreCompanionObjectPropertyDeclaration: true
+  ForbiddenComment:
+    active: false
+  UnusedPrivateMember:
+    ignoreAnnotated: ['Preview']
+
+complexity:
+  LongMethod:
+    ignoreAnnotated: ['Composable']
+  LongParameterList:
+    ignoreAnnotated: ['Composable']
+
+coroutines:
+  # CLAUDE.md: structured concurrency, no GlobalScope.
+  GlobalCoroutineUsage:
+    active: true
+
