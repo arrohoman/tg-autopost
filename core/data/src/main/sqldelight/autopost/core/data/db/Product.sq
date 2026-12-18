@@ -151,7 +151,7 @@ allProducts:
 SELECT * FROM product ORDER BY id;
 
 otherWithContentHash:
-SELECT id FROM product WHERE content_hash = ? AND id <> ? AND state <> 'ARCHIVED' ORDER BY id LIMIT 1;
+SELECT id FROM product WHERE content_hash = ? AND id <> ? AND state NOT IN ('ARCHIVED', 'DELISTED') ORDER BY id LIMIT 1;
 
 updateContent:
 UPDATE product SET title = ?, description = ?, image_url = ?, content_hash = ?, updated_at_ms = ? WHERE id = ?;

@@ -50,9 +50,17 @@ class ProductChecker(private val repo: ProductRepository, private val sources: P
         return report
     }
 
-    /** Products that are on sale as far as we know: not archived, not delisted, not already counted missing. */
-    private fun live(source: CatalogSource): List<CatalogProduct> =
-        repo.products(source.id).filter { it.state in LIVE_STATES && it.counters.notFoundLoads == 0 }
+    /**
+     * Products that are on sale as far as we know: not archived, not delisted, not already counted missing, and in the last
+     * accepted load. Products a suspicious page showed are never in it, so they cannot water the count down.
+     */
+    private fun live(source: CatalogSource): List<CatalogProduct> = repo.products(source.id).filter {
+        it.state in LIVE_STATES && it.counters.notFoundLoads == 0 && inLastLoad(source, it)
+    }
+
+    /** Seen in the last accepted load. A load that was cut short has already marked its products with the next number. */
+    private fun inLastLoad(source: CatalogSource, product: CatalogProduct): Boolean =
+        source.goodLoads == 0L || product.seenInLoad >= source.goodLoads
 
     private fun applyItems(source: CatalogSource, load: SourceLoad.Items): CheckReport {
         if (load.items.isEmpty()) return failAll(source, "no products were found on the page")
@@ -65,7 +73,9 @@ class ProductChecker(private val repo: ProductRepository, private val sources: P
                 if (count < MASS_LOSS_CONFIRMATIONS) return suspiciousLoss(source, load, missing, count)
             }
         }
-        val loadNumber = sources.acceptGoodLoad(source.id, load.etag, load.lastModified)
+        // The load is numbered first and saved last, with its validators: if the run dies half way, the next check loads the
+        // page again in full, and the products already marked still count as seen.
+        val loadNumber = source.goodLoads + 1
         var report = ingestAll(source, load, loadNumber)
         if (source.kind != SourceKind.FEED) {
             repo.products(source.id).filter { it.externalId !in seen && it.state != ProductState.ARCHIVED }.forEach {
@@ -73,13 +83,18 @@ class ProductChecker(private val repo: ProductRepository, private val sources: P
                 report = report.copy(notFound = report.notFound + 1)
             }
         }
+        sources.acceptGoodLoad(source.id, load.etag, load.lastModified)
         return report
     }
 
-    /** The products still on the page are real and are taken in; the missing ones are not judged yet. */
+    /**
+     * Known products still on the page are updated; the missing ones are not judged yet; nothing new is added from a page
+     * that may be the wrong page (a redirect to a home page, a changed layout matching other blocks).
+     */
     private fun suspiciousLoss(source: CatalogSource, load: SourceLoad.Items, missing: List<CatalogProduct>, count: Int): CheckReport {
         val reason = "most known products vanished from the page at once (check $count of $MASS_LOSS_CONFIRMATIONS); not judging them yet"
-        val report = ingestAll(source, load, loadNumber = null)
+        val known = load.items.filter { repo.productFor(source.id, it.externalId) != null }
+        val report = ingestAll(source, load.copy(items = known), loadNumber = null)
         missing.forEach { repo.applyCheck(it.id, CheckResult.LoadFailed(reason)) }
         return report.copy(failed = reason)
     }
@@ -94,9 +109,8 @@ class ProductChecker(private val repo: ProductRepository, private val sources: P
         }
 
     private fun notModified(source: CatalogSource): CheckReport = applyToAll(source, CheckReport()) {
-        val inLastLoad = source.goodLoads > 0 && it.seenInLoad == source.goodLoads
         when {
-            inLastLoad -> CheckResult.Loaded(it.toListing())
+            source.goodLoads > 0 && inLastLoad(source, it) -> CheckResult.Loaded(it.toListing())
             source.kind == SourceKind.FEED -> null
             else -> CheckResult.NotFound
         }

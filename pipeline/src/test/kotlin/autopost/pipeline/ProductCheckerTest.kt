@@ -4,6 +4,7 @@ import autopost.core.data.CatalogSource
 import autopost.core.data.HistoryKind
 import autopost.core.domain.Money
 import autopost.core.domain.Outcome
+import autopost.core.domain.ProductListing
 import autopost.core.domain.ProductState
 import autopost.core.domain.ProductType
 import autopost.core.domain.SourceKind
@@ -217,23 +218,66 @@ class ProductCheckerTest {
     }
 
     @Test
-    fun `a page that loses most known products at once is held for 3 checks, still taking in what is on it`(): Unit = withKit {
+    fun `a page that loses most known products at once is held for 3 checks, updating only what it already knew`(): Unit = withKit {
         helper.answer = { _, _ -> okPage(item("a"), item("b", title = "B"), item("c", title = "C"), item("d", title = "D")) }
         run()
         helper.answer = { _, _ -> okPage(item("a", price = 450L to "USD"), item("e", title = "E")) }
         val first = run()
         assertEquals("most known products vanished from the page at once (check 1 of 3); not judging them yet", first.failed)
-        // What is on the page is real: the new price and the new product are taken in.
+        // A known product on the page is updated; nothing new is added from a page that may be the wrong one.
         assertEquals(Money(450, "USD"), db.repo.productFor(source.id, "a")?.price)
-        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "e")?.state)
+        assertNull(db.repo.productFor(source.id, "e"))
         assertEquals(1L, db.repo.productFor(source.id, "b")?.counters?.failedLoads?.toLong())
         assertTrue(run().failed!!.contains("check 2 of 3"))
-        // The third check showing the same loss accepts it: the missing products are counted as not found from then on.
+        // The third check showing the same loss accepts it: the new product comes in, the missing ones count as not found.
         assertNull(run().failed)
+        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "e")?.state)
         assertEquals(1, db.repo.productFor(source.id, "b")?.counters?.notFoundLoads)
         repeat(2) { run() }
         assertEquals(ProductState.DELISTED, db.repo.productFor(source.id, "b")?.state)
         assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "a")?.state)
+    }
+
+    @Test
+    fun `a wrong page showing as many other products as were lost still needs 3 checks`(): Unit = withKit {
+        val real = listOf("a", "b", "c", "d")
+        helper.answer = { _, _ -> okPage(*real.map { item(it, title = "Pack $it") }.toTypedArray()) }
+        run()
+        // A redirect to a home page of the same shop: four other blocks, none of the real products.
+        helper.answer = { _, _ -> okPage(*listOf("w", "x", "y", "z").map { item(it, title = "Banner $it") }.toTypedArray()) }
+        assertTrue(run().failed!!.contains("check 1 of 3"))
+        assertTrue(run().failed!!.contains("check 2 of 3"))
+        assertEquals(4, db.repo.products(source.id).size)
+        assertTrue(db.repo.products(source.id).all { it.counters.notFoundLoads == 0 })
+    }
+
+    @Test
+    fun `a load cut short does not make a later not modified answer delist anything`(): Unit = withKit {
+        helper.answer = { _, _ -> okPage(item("a"), item("b", title = "B"), etag = "\"v1\"") }
+        run()
+        // A second load dies after marking only "a" with the next load number: the source still has load 1 saved.
+        db.repo.ingest(
+            source.id,
+            ProductListing("a", "Game Coins 500", "500 coins", "https://shop.example/i/a.png", "", null, true),
+            seenInLoad = 2,
+        )
+        helper.answer = { _, _ -> status("not_modified") }
+        repeat(4) { run() }
+        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "a")?.state)
+        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "b")?.state)
+    }
+
+    @Test
+    fun `a product whose address changed comes back under its new id instead of being blocked by its old twin`(): Unit = withKit {
+        val shared = "https://shop.example/i/shared.png"
+        helper.answer = { _, _ -> okPage(item("old-a", image = shared), item("b", title = "B")) }
+        run()
+        helper.answer = { _, _ -> okPage(item("b", title = "B")) }
+        repeat(3) { run() }
+        assertEquals(ProductState.DELISTED, db.repo.productFor(source.id, "old-a")?.state)
+        helper.answer = { _, _ -> okPage(item("new-a", image = shared), item("b", title = "B")) }
+        assertEquals(1, run().created)
+        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "new-a")?.state)
     }
 
     @Test
