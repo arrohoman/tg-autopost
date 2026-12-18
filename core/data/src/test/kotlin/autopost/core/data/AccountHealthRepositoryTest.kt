@@ -202,4 +202,62 @@ class AccountHealthRepositoryTest {
         k.accounts.setStatus(id, "SIGNED_OUT_ELSEWHERE", "telegram")
         assertEquals("SIGNED_OUT_ELSEWHERE", k.accounts.byId(id)?.status)
     }
+
+    @Test
+    fun `a slot cannot switch to another Telegram account to shake off a warning`(): Unit = withKit { k ->
+        val slot1 = k.newAccount("Slot 1")
+        assertEquals(LinkResult.Linked(null), k.signedInAs(slot1, 111))
+        k.health.record(slot1, HealthEventType.SPAM_LIMIT, "PEER_FLOOD", "telegram")
+        k.health.record(slot1, HealthEventType.SPAM_LIMIT, "PEER_FLOOD", "telegram")
+
+        // The same slot signed in as someone else: refused, paused, and still tied to the first user.
+        assertEquals(LinkResult.DifferentUser(expected = 111), k.signedInAs(slot1, 222))
+        assertEquals(111L, k.accounts.byId(slot1)?.telegramUserId)
+        assertEquals(PauseReason.DIFFERENT_USER, k.health.card(slot1).pause?.reason)
+
+        // So user 111 is still found in slot 1 when it turns up again in a new slot: a duplicate, not a clean start.
+        val slot2 = k.newAccount("Slot 2")
+        assertEquals(LinkResult.Duplicate(existingAccountId = slot1), k.signedInAs(slot2, 111))
+        assertEquals(PauseReason.DUPLICATE_ACCOUNT, k.health.card(slot2).pause?.reason)
+        assertEquals(20, k.health.score(slot1))
+    }
+
+    @Test
+    fun `a duplicate or a slot with another user cannot be resumed, whatever its score`(): Unit = withKit { k ->
+        val a = k.newAccount("A")
+        val b = k.newAccount("B")
+        k.signedInAs(a, 42)
+        k.signedInAs(b, 42)
+        assertEquals(100, k.health.score(b))
+        assertEquals(ResumeResult.RefusedAccountConflict(PauseReason.DUPLICATE_ACCOUNT), k.health.resume(b, "owner"))
+        assertTrue(k.health.isPaused(b))
+
+        k.signedInAs(a, 43)
+        assertEquals(ResumeResult.RefusedAccountConflict(PauseReason.DIFFERENT_USER), k.health.resume(a, "owner"))
+    }
+
+    @Test
+    fun `an inherited warning pause overrides an owner pause set on the new slot`(): Unit = withKit { k ->
+        val first = k.newAccount("First")
+        k.signedInAs(first, 9)
+        k.health.record(first, HealthEventType.SPAM_LIMIT, "PEER_FLOOD", "telegram")
+        k.accounts.markRemoved(first, "owner")
+
+        val again = k.newAccount("Again")
+        k.health.pause(again, PauseReason.OWNER, "owner")
+        k.signedInAs(again, 9)
+        assertEquals(PauseReason.WARNING, k.health.card(again).pause?.reason, "the owner's pause must not hide the warning")
+    }
+
+    @Test
+    fun `a warning replaces a weaker reason such as a low score or an ended session`(): Unit = withKit { k ->
+        val id = k.newAccount()
+        k.health.pause(id, PauseReason.SESSION_ENDED, "telegram")
+        k.health.record(id, HealthEventType.SPAM_LIMIT, "PEER_FLOOD", "telegram")
+        assertEquals(PauseReason.WARNING, k.health.card(id).pause?.reason)
+        // And a weaker reason never takes over from the warning.
+        k.health.pause(id, PauseReason.SESSION_ENDED, "telegram")
+        k.health.pause(id, PauseReason.OWNER, "owner")
+        assertEquals(PauseReason.WARNING, k.health.card(id).pause?.reason)
+    }
 }

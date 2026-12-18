@@ -82,6 +82,15 @@ jobs:
       - name: Annotate failure
         if: failure()
         run: python .github/scripts/annotate_failure.py build.log
+      # The real pinned tdjson.dll (checked by SHA-256) must load, refuse early requests as expected, and close cleanly.
+      - name: Real TDLib tests
+        shell: bash
+        run: |
+          ./gradlew :app-desktop:fetchTdlib --console=plain
+          ./gradlew :telegram:test --tests 'autopost.telegram.NativeTdJsonTest' \
+            "-Pautopost.tdjson=$PWD/app-desktop/build/tdlib-resources/windows/tdjson.dll" --console=plain
+          # Fail if they were skipped for want of the DLL.
+          grep -q 'skipped="0"' telegram/build/test-results/test/TEST-autopost.telegram.NativeTdJsonTest.xml
       # The packaged app (with its trimmed Java runtime) must start: DPAPI key + encrypted database.
       - name: Packaged app self-check
         shell: pwsh

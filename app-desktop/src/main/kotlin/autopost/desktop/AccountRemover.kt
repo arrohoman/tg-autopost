@@ -1,5 +1,6 @@
 package autopost.desktop
 
+import autopost.core.data.AccountRecord
 import autopost.core.domain.AccountAuthStatus
 import autopost.core.domain.Outcome
 import autopost.core.domain.SignInStep
@@ -58,6 +59,7 @@ internal class AccountRemover(
     private val telegramRoot: Path,
     private val sessions: SessionAccess,
     private val waitMs: Long,
+    private val removing: MutableSet<Long>,
     private val onChanged: () -> Unit,
 ) {
     private val log: Logger = services.logs.logger(autopost.core.logging.LogChannel.TDLIB, "remove")
@@ -73,12 +75,22 @@ internal class AccountRemover(
         services.accounts.all().associate { it.id to remove(it.id, allowWithoutLogout) }
 
     private suspend fun removeNow(accountId: Long, allowWithoutLogout: Boolean): RemoveResult {
+        // From here no sign-in can start for this account, and a second removal waits its turn at the caller.
+        if (!removing.add(accountId)) return RemoveResult.Failed(RemoveProblem.NOT_FOUND)
+        try {
+            return removeChecked(accountId, allowWithoutLogout)
+        } finally {
+            removing.remove(accountId)
+        }
+    }
+
+    private suspend fun removeChecked(accountId: Long, allowWithoutLogout: Boolean): RemoveResult {
         val account = services.accounts.byId(accountId)?.takeIf { it.status != REMOVED }
             ?: return RemoveResult.Failed(RemoveProblem.NOT_FOUND)
         if (!isExpectedFolder(accountId, account.sessionFolder)) return RemoveResult.Failed(RemoveProblem.UNSAFE_FOLDER)
 
         val folder = AccountFolder.forAccount(telegramRoot, accountId).root.toAbsolutePath().normalize()
-        val loggedOut = endSession(account.id, account.status)
+        val loggedOut = endSession(account)
         val problem = when {
             !loggedOut && !allowWithoutLogout -> RemoveProblem.LOGOUT_FAILED
             !loggedOut && !closeClient(accountId) -> RemoveProblem.FOLDER_NOT_DELETED
@@ -100,34 +112,77 @@ internal class AccountRemover(
         return Path.of(stored).toAbsolutePath().normalize() == expected
     }
 
-    /** True when the account's session is over on Telegram's side and its client is closed, or never existed. */
-    private suspend fun endSession(accountId: Long, status: String): Boolean {
-        val live = sessions.live(accountId)
-        if (status != AccountAuthStatus.READY.name) return live?.close() ?: true
-        val session = live ?: (sessions.open(accountId) as? Outcome.Ok)?.value ?: return false
+    /**
+     * True when the account's session is over on Telegram's side and its client is closed, or never existed.
+     * The saved status is only trusted when it says the session is over (signed out, ended elsewhere, stopped before
+     * signing in). Anything else, and any account with TDLib data on disk, is asked: the client is started and its own
+     * state decides. A client that closes before it says it is signed in or not is "could not check", never "signed out".
+     */
+    private suspend fun endSession(account: AccountRecord): Boolean {
+        val live = sessions.live(account.id)
+        if (sessionKnownOver(account, live)) return live?.close(waitMs) ?: true
+        val session = live ?: (sessions.open(account.id) as? Outcome.Ok)?.value ?: return false
         // A client that has just started cannot log out until TDLib has its parameters ("Initialization parameters are needed").
         val step = withTimeoutOrNull(waitMs) { session.view.first { it.state.step in SETTLED }.state.step } ?: return false
-        return if (step == SignInStep.READY) logOutAndWait(session) else session.close()
+        return when (step) {
+            SignInStep.READY -> logOutAndWait(session)
+            SignInStep.CLOSED -> false
+            else -> session.close(waitMs)
+        }
     }
 
+    private fun sessionKnownOver(account: AccountRecord, live: TelegramSignIn?): Boolean {
+        val status = account.status
+        val over = status == AccountAuthStatus.SIGNED_OUT.name ||
+            status == AccountAuthStatus.SIGNED_OUT_ELSEWHERE.name ||
+            status == AccountAuthStatus.STOPPED.name
+        // A new account that never started a client has no session anywhere.
+        val neverStarted = status == NEW && live == null && !hasFiles(AccountFolder.forAccount(telegramRoot, account.id).root)
+        return over || neverStarted
+    }
+
+    private fun hasFiles(folder: Path): Boolean =
+        Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS) && Files.newDirectoryStream(folder).use { it.iterator().hasNext() }
+
+    /** Signed out only when TDLib itself reported the logout and then closed. A close we caused proves nothing. */
     private suspend fun logOutAndWait(session: TelegramSignIn): Boolean {
         if (session.logOut() != null) return false
-        return withTimeoutOrNull(waitMs) { session.view.first { it.state.step == SignInStep.CLOSED } } != null
+        val closed = withTimeoutOrNull(waitMs) { session.view.first { it.state.step == SignInStep.CLOSED } } != null
+        return closed && session.sawLoggingOut
     }
 
     /** Used when the person removes an account that could not be signed out: its client must still be closed first. */
-    private suspend fun closeClient(accountId: Long): Boolean = sessions.live(accountId)?.close() ?: true
+    private suspend fun closeClient(accountId: Long): Boolean = sessions.live(accountId)?.close(waitMs) ?: true
 
     private companion object {
         const val LOCAL_USER = "local-user"
         const val REMOVED = "REMOVED"
-        val SETTLED = setOf(SignInStep.READY, SignInStep.WAIT_PHONE_NUMBER, SignInStep.CLOSED)
+        const val NEW = "NEW"
+
+        /**
+         * Where a started client settles: signed in, or sure not to be signed in (it waits for a phone number, a code,
+         * a password, ...), or closed before it could say.
+         */
+        val SETTLED = setOf(
+            SignInStep.READY,
+            SignInStep.WAIT_PHONE_NUMBER,
+            SignInStep.WAIT_CODE,
+            SignInStep.WAIT_PASSWORD,
+            SignInStep.WAIT_EMAIL_ADDRESS,
+            SignInStep.WAIT_EMAIL_CODE,
+            SignInStep.WAIT_OTHER_DEVICE,
+            SignInStep.REGISTRATION_REQUIRED,
+            SignInStep.PREMIUM_REQUIRED,
+            SignInStep.CLOSED,
+        )
     }
 }
 
 /**
- * Deletes [folder] and everything in it, never following links: a symbolic link or a junction inside it is removed
- * itself and what it points to is left alone. True when the folder is gone afterwards; a folder that was never there
+ * Deletes [folder] and everything in it, never following links: a symbolic link or a junction inside it (or [folder]
+ * itself) is removed itself and what it points to is left alone. Links are recognised by the attributes read without
+ * following links (a Windows junction reports itself as a directory that is also "other"), so a link further up the
+ * path to [folder] does not matter. True when the folder is gone afterwards; a folder that was never there
  * counts as gone. Stops at the first file it cannot delete.
  */
 internal fun deleteFolder(folder: Path): Boolean {
@@ -137,7 +192,7 @@ internal fun deleteFolder(folder: Path): Boolean {
             folder,
             object : SimpleFileVisitor<Path>() {
                 override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    if (!isLink(dir)) return FileVisitResult.CONTINUE
+                    if (!attrs.isSymbolicLink && !attrs.isOther) return FileVisitResult.CONTINUE
                     // A link or junction: remove the link itself and never look inside it.
                     Files.delete(dir)
                     return FileVisitResult.SKIP_SUBTREE
@@ -160,12 +215,6 @@ internal fun deleteFolder(folder: Path): Boolean {
         false
     }
 }
-
-/**
- * True for a symbolic link or a Windows junction. Java reports a junction as an ordinary directory, so the check
- * compares where the path really leads with and without following links: they differ for any link.
- */
-private fun isLink(dir: Path): Boolean = Files.isSymbolicLink(dir) || dir.toRealPath(LinkOption.NOFOLLOW_LINKS) != dir.toRealPath()
 
 private fun deleteEntry(path: Path) {
     try {

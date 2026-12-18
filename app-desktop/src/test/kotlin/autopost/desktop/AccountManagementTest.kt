@@ -39,7 +39,7 @@ class AccountManagementTest {
         if (!::services.isInitialized) services = (startUp(AppPaths(dir), clock, TestProtector()) as StartupResult.Ready).services
         return TelegramService(BuildProfile.DEV, root, services, "0.0.1", { Outcome.Ok(engine) }, logoutWaitMs)
             .also {
-                it.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")
+                it.apiKeys.save("12345", "0123456789abcdef0123456789abcdef")
                 opened += it
             }
     }
@@ -206,7 +206,7 @@ class RemoveAllSessionsCommandTest {
     fun `it signs every account out and deletes its files`(): Unit = runBlocking {
         val services = (startUp(AppPaths(dir), clock, TestProtector()) as StartupResult.Ready).services
         val t = TelegramService(BuildProfile.DEV, AppPaths(dir).telegram, services, "0.0.1", { Outcome.Ok(engine) })
-        t.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")
+        t.apiKeys.save("12345", "0123456789abcdef0123456789abcdef")
         val ids = (1..3).map { (t.addAccount() as Outcome.Ok).value.id }
         ids.forEach { t.signIn(it) }
         withTimeout(20_000) { t.cards.first { list -> list.size == 3 && list.all { it.account.status == AccountAuthStatus.READY.name } } }
@@ -223,7 +223,7 @@ class RemoveAllSessionsCommandTest {
     fun `an account that cannot be signed out is kept and the exit code says so`(): Unit = runBlocking {
         val services = (startUp(AppPaths(dir), clock, TestProtector()) as StartupResult.Ready).services
         val t = TelegramService(BuildProfile.DEV, AppPaths(dir).telegram, services, "0.0.1", { Outcome.Ok(engine) })
-        t.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")
+        t.apiKeys.save("12345", "0123456789abcdef0123456789abcdef")
         val id = (t.addAccount() as Outcome.Ok).value.id
         t.signIn(id)
         withTimeout(20_000) { t.cards.first { list -> list.all { it.account.status == AccountAuthStatus.READY.name } } }
@@ -233,7 +233,7 @@ class RemoveAllSessionsCommandTest {
 
         engine.logOutEnds = false
         // The command waits the normal 15 seconds for a sign-out that never comes.
-        assertEquals(RemoveSessionsExit.SOME_KEPT, run())
+        assertEquals(RemoveSessionsExit.SOME_KEPT, run(), "reports: $reports")
         assertTrue(folder.exists(), "nothing is deleted for an account that is still signed in")
         assertFalse(reports.none { it.contains("LOGOUT_FAILED") })
     }

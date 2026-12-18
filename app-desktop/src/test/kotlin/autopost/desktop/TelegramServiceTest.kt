@@ -56,11 +56,11 @@ class TelegramServiceTest {
     @Test
     fun `api keys are checked and kept in the secret store`() {
         val t = service()
-        assertFalse(t.apiKeysSaved())
-        assertEquals(ApiKeyProblem.BAD_API_ID, t.saveApiKeys("abc", "0123456789abcdef0123456789abcdef"))
-        assertEquals(ApiKeyProblem.BAD_API_HASH, t.saveApiKeys("12345", "not-a-hash"))
-        assertEquals(null, t.saveApiKeys(" 12345 ", "0123456789ABCDEF0123456789abcdef"))
-        assertTrue(t.apiKeysSaved())
+        assertFalse(t.apiKeys.saved())
+        assertEquals(ApiKeyProblem.BAD_API_ID, t.apiKeys.save("abc", "0123456789abcdef0123456789abcdef"))
+        assertEquals(ApiKeyProblem.BAD_API_HASH, t.apiKeys.save("12345", "not-a-hash"))
+        assertEquals(null, t.apiKeys.save(" 12345 ", "0123456789ABCDEF0123456789abcdef"))
+        assertTrue(t.apiKeys.saved())
         assertEquals("0123456789abcdef0123456789abcdef", (services.secrets.get(SecretName.TELEGRAM_API_HASH) as Outcome.Ok).value?.reveal())
     }
 
@@ -69,14 +69,14 @@ class TelegramServiceTest {
         val missing = service(load = { Outcome.Err(TdLoadError("tdjson not found")) })
         val account = addTo(missing)
         assertEquals(Outcome.Err(SignInStartProblem.NoApiKeys), missing.signIn(account.id))
-        missing.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")
+        missing.apiKeys.save("12345", "0123456789abcdef0123456789abcdef")
         assertEquals(Outcome.Err(SignInStartProblem.TdlibMissing("tdjson not found")), missing.signIn(account.id))
     }
 
     @Test
     fun `each account gets its own folder and key, on the test DC in dev builds`(): Unit = runBlocking {
         val t = service()
-        t.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")
+        t.apiKeys.save("12345", "0123456789abcdef0123456789abcdef")
         val a = addTo(t)
         val b = addTo(t)
         assertTrue(a.dryRun && b.dryRun, "new accounts start in dry run")
@@ -107,7 +107,7 @@ class TelegramServiceTest {
     @Test
     fun `a session ended elsewhere pauses the account and the next sign-in starts a new client`(): Unit = runBlocking {
         val t = service()
-        t.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")
+        t.apiKeys.save("12345", "0123456789abcdef0123456789abcdef")
         val account = addTo(t)
         val first = (t.signIn(account.id) as Outcome.Ok).value
         withTimeout(10_000) { first.view.first { it.status == AccountAuthStatus.READY } }
@@ -147,7 +147,7 @@ class TelegramServiceTest {
     @Test
     fun `accounts that were signed in are resumed at start`(): Unit = runBlocking {
         val t = service()
-        t.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")
+        t.apiKeys.save("12345", "0123456789abcdef0123456789abcdef")
         val account = addTo(t)
         services.accounts.setStatus(account.id, AccountAuthStatus.READY.name, "test")
         val fresh = service()

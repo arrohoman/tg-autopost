@@ -100,7 +100,7 @@ fun AccountsSection(telegram: TelegramService) {
         }
         AddAccountRow(
             canAdd = cards.size < AccountLimits.MAX_ACCOUNTS,
-            onAdd = { if (!telegram.apiKeysSaved()) showKeys = true else addAndOpen() },
+            onAdd = { if (!telegram.apiKeys.saved()) showKeys = true else addAndOpen() },
             onKeys = { showKeys = true },
         )
         problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -353,6 +353,13 @@ private fun ResumeNotice(result: ResumeResult, onClose: () -> Unit) {
             onConfirm = onClose,
             onDismiss = null,
         )
+        is ResumeResult.RefusedAccountConflict -> Confirm(
+            title = Strings["accounts.resume.conflict.title"],
+            body = Strings["accounts.resume.conflict.body"],
+            confirmLabel = Strings["signin.close"],
+            onConfirm = onClose,
+            onDismiss = null,
+        )
         ResumeResult.Resumed, ResumeResult.NotPaused -> onClose()
     }
 }
@@ -383,7 +390,7 @@ fun ApiKeysDialog(telegram: TelegramService, onClose: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.width(420.dp)) {
                 Text(Strings["keys.body"])
-                if (telegram.apiKeysSaved()) Text(Strings["keys.saved"], style = MaterialTheme.typography.bodySmall)
+                if (telegram.apiKeys.saved()) Text(Strings["keys.saved"], style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(apiId, { apiId = it.filter(Char::isDigit) }, label = { Text("api_id") }, singleLine = true)
                 OutlinedTextField(
                     apiHash,
@@ -397,7 +404,7 @@ fun ApiKeysDialog(telegram: TelegramService, onClose: () -> Unit) {
         },
         confirmButton = {
             Button(onClick = {
-                when (telegram.saveApiKeys(apiId, apiHash)) {
+                when (telegram.apiKeys.save(apiId, apiHash)) {
                     null -> onClose()
                     ApiKeyProblem.BAD_API_ID -> message = Strings["keys.badId"]
                     ApiKeyProblem.BAD_API_HASH -> message = Strings["keys.badHash"]

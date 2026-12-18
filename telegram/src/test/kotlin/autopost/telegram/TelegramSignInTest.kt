@@ -11,6 +11,7 @@ import autopost.core.secrets.SecretRegistry
 import autopost.testing.FakeClock
 import autopost.testing.FakeTdClient
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -244,6 +245,47 @@ class TelegramSignInTest {
         assertEquals(SignInStep.READY, h.signIn.view.value.state.step)
         assertTrue(h.signIn.view.value.fault.orEmpty().contains("READY -> WAIT_CODE"))
         assertEquals("close", h.client.sentTypes().last())
+    }
+
+    @Test
+    fun `closing twice sends one close, never waits on a client that is gone, and says whether TDLib confirmed`(): Unit = runTest {
+        val h = harness()
+        h.client.pushAuthState("authorizationStateWaitTdlibParameters")
+        h.client.pushAuthState("authorizationStateWaitPhoneNumber")
+        runCurrent()
+        // TDLib never answers the close with Closed in this test.
+        assertFalse(h.signIn.close(waitMs = 5_000))
+        assertTrue(h.signIn.disposed)
+        assertFalse(h.signIn.close(waitMs = 5_000), "a second close gives the same answer at once")
+        assertEquals(1, h.client.sentTypes().count { it == "close" })
+        assertTrue(h.client.closed)
+    }
+
+    @Test
+    fun `a close that TDLib confirms is reported as closed`(): Unit = runTest {
+        val h = harness()
+        h.client.pushAuthState("authorizationStateWaitPhoneNumber")
+        runCurrent()
+        val result = async { h.signIn.close(waitMs = 5_000) }
+        runCurrent()
+        listOf("authorizationStateClosing", "authorizationStateClosed").forEach { h.client.pushAuthState(it) }
+        runCurrent()
+        assertTrue(result.await())
+    }
+
+    @Test
+    fun `a session we close ourselves is not reported as ended elsewhere`(): Unit = runTest {
+        val h = harness()
+        listOf("authorizationStateWaitTdlibParameters", "authorizationStateReady").forEach { h.client.pushAuthState(it) }
+        runCurrent()
+        val result = async { h.signIn.close(waitMs = 5_000) }
+        runCurrent()
+        listOf("authorizationStateClosing", "authorizationStateClosed").forEach { h.client.pushAuthState(it) }
+        runCurrent()
+        assertTrue(result.await())
+        assertEquals(AccountAuthStatus.READY, h.signIn.view.value.status, "the account is still signed in on Telegram")
+        assertFalse(AccountAuthStatus.SIGNED_OUT_ELSEWHERE in h.statuses)
+        assertFalse(AccountAuthStatus.SIGNED_OUT in h.statuses)
     }
 
     @Test

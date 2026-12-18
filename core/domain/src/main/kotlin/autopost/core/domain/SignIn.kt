@@ -173,11 +173,22 @@ class SignInMachine {
     var status: AccountAuthStatus = AccountAuthStatus.SIGNING_IN
         private set
     private var wasReady = false
-    private var logOutRequested = false
+
+    @Volatile private var logOutRequested = false
+
+    @Volatile private var closeRequested = false
 
     /** Call before asking TDLib to log out, so the logout is not taken for one from elsewhere. */
     fun markLogOutRequested() {
         logOutRequested = true
+    }
+
+    /**
+     * Call before closing the client ourselves. A session we closed is not a session ended elsewhere: the account is
+     * still authorized on Telegram, so its status must not change (the app only says "signed out" for what it knows).
+     */
+    fun markCloseRequested() {
+        closeRequested = true
     }
 
     fun offer(next: SignInState): SignInMove {
@@ -194,6 +205,8 @@ class SignInMachine {
         SignInTransitions.isStop(step) -> AccountAuthStatus.STOPPED
         step in setOf(SignInStep.LOGGING_OUT, SignInStep.CLOSING, SignInStep.CLOSED) -> when {
             logOutRequested -> AccountAuthStatus.SIGNED_OUT
+            // Closed by us, not ended: nothing is known to have changed on Telegram's side.
+            closeRequested -> status
             // Ending a session that was signed in, without the owner asking, means another device
             // or Telegram ended it.
             wasReady || status == AccountAuthStatus.SIGNED_OUT_ELSEWHERE -> AccountAuthStatus.SIGNED_OUT_ELSEWHERE

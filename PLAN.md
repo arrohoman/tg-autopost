@@ -92,9 +92,10 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
   - [x] `TdClient` over td_json, one client per account with its own folder and DPAPI database key; every sign-in step; registration and Premium stop; honest device and app name; sign-in screen says the app uses the Telegram API
   - [x] Pinned TDLib 1.8.72 (`native/tdlib/tdlib.properties`) with a build script and a GitHub workflow that builds it
   - [x] `FakeTdClient` state-machine tests, plus a scripted-engine test of the whole service
-  - [ ] The workflow's Windows build of `tdjson.dll` has finished, its SHA-256 is in `tdlib.properties`, and the packaged app loads it and reports 1.8.72 (self-check)
+  - [x] The workflow's Windows build of `tdjson.dll` finished (run 50221985943); its SHA-256 (`805b7d48...1e52`, checked against the release's SHA256SUMS, the release notes and a hash computed here) is in `tdlib.properties`; the app build downloads the zip and refuses it if the hash differs; the packaged app loads it and its self-check verifies 1.8.72
+  - [x] Real-TDLib tests (run in CI on Windows): the DLL reports 1.8.72, TDLib refuses a logout before it has its parameters, and a real client starts, waits for a phone number, closes on request and frees its files
   - [ ] A test account signs in and out on the test DC (needs the owner's api_id/api_hash and a 99966XYYYY test account as repository secrets; run the "Test DC sign-in" workflow)
-  - [ ] CI green on the commit that fixes the shared-database race found in Sprint 3 (the first Sprint 2 commit failed on Linux with `SQLITE_BUSY`)
+  - [x] CI green on the commits after the shared-database race was fixed (the first Sprint 2 commit failed on Linux with `SQLITE_BUSY`; 7c45be1 and 718402c pass)
 
 ### Sprint 3: Accounts screen
 - **Goal:** manage up to 10 accounts.
@@ -103,6 +104,7 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
 - **Acceptance:** 10 test accounts run side by side, each on its own thread and folder; removing one leaves no files.
 - **Tests:** health score unit tests; remove-account file cleanup test.
 - **Built (2026-12-18, Sonnet 5.5). Not ticked: CLAUDE.md requires Opus 5.5 to review the diff against the guardrails first.**
+  - **Second Opus review (of 718402c): PASS WITH CONDITIONS (five conditions, A to E).** Fixed in the next commit: a slot belongs to one Telegram user for good (a different user is refused and paused, so swapping the number cannot clear a warning); a duplicate or different-user slot cannot be resumed and its client is closed; Remove asks TDLib instead of trusting the saved status, treats a client that closes before it can say as "could not check", and counts a logout only when TDLib reported it; links and junctions are recognised from the file attributes, not by comparing real paths; closing a client twice is safe and a dead session is replaced; sign-in and removal cannot overlap; a Telegram warning outranks every pause but a wrong account. A third review is pending.
   - **First Opus review (of 7c45be1): FAIL.** It found one blocker and five major problems, and showed that the "removing leaves no files" test had never run (JUnit 5 silently skips a test that returns a value, so PLAN.md's earlier "passes" was wrong). All were fixed in the commit after it, plus the minor ones; the second review is pending.
   - [ ] Add (at most 10), pause, resume, sign out, Remove account (signs out, closes the client, deletes the folder and the database key, keeps the row so its groups keep their history)
   - [ ] Account card: status, health score, groups, posts today (always 0 until Sprint 10), last warning, pause reason
@@ -113,7 +115,8 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
   - [ ] Review fixes: removing and re-adding the same Telegram account carries its health history and pause over; one Telegram account never holds two slots; a removed account never signs in or comes back from a late update; a warning replaces an owner pause; Remove checks the exact folder, never follows links or junctions, waits until the client is closed, checks the key deletion and runs off the UI thread; logout waits for TDLib to be ready; a state table for account status and for pause reasons; one lock for sign-in and for the card snapshot
   - [ ] Tests: health score (11), status and pause tables (per pair), health and account repositories (12), account management and removal safety (17), uninstall command (6); the build now fails if a test is written so JUnit would skip it
   - Decisions for the owner, all on the stricter side (CLAUDE.md: stricter wins): a removal or ban pauses the account like a spam limit does; an account below 50 cannot be resumed until it recovers; only a person resumes, and after a Telegram warning is asked to confirm; "-5 per admin deletion" counts deletions within a day of posting (events arrive with Sprints 11 and 14). Open question: `--remove-all-sessions` does not ask for the app PIN, so anyone at the PC could sign every account out.
-  - Known and left: `AccountHealthRepository.score/card` still use `checkNotNull` for an unknown account id (a caller bug, not a user error); TDLib's reply to an early logOut is checked against the scripted engine only, until the real DLL is available.
+  - Dev databases made by the first Sprint 3 commit (7c45be1) are at v3 without the `removed_account` table, and v3 was edited in place before any release: delete them (`%LOCALAPPDATA%\autopost-dev`) rather than migrate.
+  - Known and left: `AccountHealthRepository.score/card` still use `checkNotNull` for an unknown account id (a caller bug, not a user error); a Windows file-sharing quirk (files held open without sharing) is covered by a Windows-only test.
   - Fixed on the way: several threads each opened their own database connection and collided (`SQLITE_BUSY`); every repository call now runs under one lock (`DbLock`).
 
 ### Sprint 4: Communities, permissions and Rules tab

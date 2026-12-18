@@ -31,10 +31,16 @@ sealed interface LinkResult {
     /** The same Telegram account is already added as slot [existingAccountId]. This slot is paused and not linked. */
     data class Duplicate(val existingAccountId: Long) : LinkResult
 
+    /** The slot belongs to Telegram user [expected] and was signed in as someone else. It is paused and not changed. */
+    data class DifferentUser(val expected: Long) : LinkResult
+
     data object AccountRemoved : LinkResult
 }
 
 sealed interface ResumeResult {
+    /** The slot is a duplicate or signed in as someone else. Only removing it helps. */
+    data class RefusedAccountConflict(val reason: PauseReason) : ResumeResult
+
     data object Resumed : ResumeResult
 
     data object NotPaused : ResumeResult
@@ -77,9 +83,10 @@ class AccountHealthRepository(
 
     private fun resumeLocked(accountId: Long, actor: String): ResumeResult = db.transactionWithResult {
         val score = score(accountId)
-        when (val decision = ResumeRules.decide(paused = pauseOf(accountId) != null, score = score)) {
+        when (val decision = ResumeRules.decide(pause = pauseOf(accountId)?.reason, score = score)) {
             ResumeDecision.NotPaused -> ResumeResult.NotPaused
             is ResumeDecision.RefusedLowHealth -> ResumeResult.RefusedLowHealth(decision.score)
+            is ResumeDecision.RefusedAccountConflict -> ResumeResult.RefusedAccountConflict(decision.reason)
             ResumeDecision.Allowed -> {
                 db.accountHealthQueries.resume(accountId)
                 audit.append(actor, "account.resumed", "account:$accountId", "score $score")
@@ -135,19 +142,26 @@ class AccountHealthRepository(
     }
 
     /**
-     * Ties a freshly signed-in Telegram user to its slot.
-     * - The user is already in another active slot: this slot is paused as a duplicate and not linked, so one Telegram
-     *   account never holds two slots (guardrail 4).
+     * Ties a freshly signed-in Telegram user to its slot. A slot belongs to one Telegram account for good, because its
+     * groups, its permission records and its history belong to that account (guardrails 3 and 4).
+     * - The slot already belongs to another user: it is paused and left as it is. Remove it and add a new one.
+     * - The user is already in another active slot: this slot is paused as a duplicate and not linked.
      * - The user was removed before: its health history and pause come back with it, so removing and adding the same
-     *   account again never clears a warning (guardrail 3).
+     *   account again never clears a warning.
      */
     fun linkTelegramUser(accountId: Long, telegramUserId: Long, actor: String): LinkResult = DbLock.run {
         db.transactionWithResult {
             val account = accounts.byId(accountId)
             val other = accounts.activeIdForTelegramUser(telegramUserId)
             val removedId = db.accountHealthQueries.removedFor(telegramUserId).executeAsOneOrNull()
+            val expected = account?.telegramUserId
             when {
                 account == null || account.status == REMOVED -> LinkResult.AccountRemoved
+                expected != null && expected != telegramUserId -> {
+                    pauseInside(accountId, PauseReason.DIFFERENT_USER, actor)
+                    audit.append(actor, "account.different_user", "account:$accountId", "slot belongs to another Telegram account")
+                    LinkResult.DifferentUser(expected)
+                }
                 other != null && other != accountId -> {
                     pauseInside(accountId, PauseReason.DUPLICATE_ACCOUNT, actor)
                     audit.append(actor, "account.duplicate", "account:$accountId", "same Telegram account as account:$other")
@@ -155,7 +169,7 @@ class AccountHealthRepository(
                 }
                 else -> {
                     // Only the first time this slot meets this Telegram user.
-                    val inheritId = removedId?.takeIf { account.telegramUserId != telegramUserId }
+                    val inheritId = removedId?.takeIf { expected == null }
                     if (inheritId != null) inheritFrom(inheritId, accountId, actor)
                     accounts.setTelegramUserId(accountId, telegramUserId)
                     LinkResult.Linked(inheritedFrom = inheritId)
@@ -166,7 +180,8 @@ class AccountHealthRepository(
 
     private fun inheritFrom(removedId: Long, accountId: Long, actor: String) {
         db.accountHealthQueries.copyEvents(accountId, removedId)
-        db.accountHealthQueries.copyPause(accountId, removedId)
+        // The pause goes through the same ranking as any other, so an owner pause on the new slot gives way to it.
+        pauseOf(removedId)?.let { pauseInside(accountId, it.reason, actor) }
         audit.append(actor, "account.health_inherited", "account:$accountId", "from removed account:$removedId")
     }
 

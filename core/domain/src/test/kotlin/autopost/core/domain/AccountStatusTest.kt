@@ -37,9 +37,26 @@ class AccountStatusTest {
 
     @ParameterizedTest(name = "paused as {0}, now asked {1}")
     @MethodSource("allReasonPairs")
-    fun `a pause by the owner is replaced by a real reason, any other pause keeps its first`(current: PauseReason, requested: PauseReason) {
-        val expected = if (current == PauseReason.OWNER) requested else current
+    fun `the stronger reason wins and the first stays on a tie`(current: PauseReason, requested: PauseReason) {
+        val expected = if (PauseTransitions.strength(requested) > PauseTransitions.strength(current)) requested else current
         assertEquals(expected, PauseTransitions.after(current, requested))
+    }
+
+    @Test
+    fun `the order is owner, session, health, warning, then wrong account`() {
+        val order = listOf(
+            PauseReason.OWNER,
+            PauseReason.SESSION_ENDED,
+            PauseReason.LOW_HEALTH,
+            PauseReason.WARNING,
+        )
+        assertEquals(order, order.sortedBy { PauseTransitions.strength(it) })
+        assertTrue(PauseTransitions.strength(PauseReason.WARNING) < PauseTransitions.strength(PauseReason.DUPLICATE_ACCOUNT))
+        assertEquals(PauseTransitions.strength(PauseReason.DUPLICATE_ACCOUNT), PauseTransitions.strength(PauseReason.DIFFERENT_USER))
+        assertEquals(
+            setOf(PauseReason.DUPLICATE_ACCOUNT, PauseReason.DIFFERENT_USER),
+            PauseReason.entries.filter(PauseTransitions::isAccountConflict).toSet(),
+        )
     }
 
     @Test

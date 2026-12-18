@@ -73,20 +73,32 @@ enum class PauseReason {
 
     /** The same Telegram account is already added as another slot. One account never holds two slots (guardrail 4). */
     DUPLICATE_ACCOUNT,
+
+    /**
+     * The slot was signed in as a different Telegram user than the one it belongs to. A slot, its groups and its
+     * history belong to one Telegram account for good (guardrail 4); remove the slot and add a new one.
+     */
+    DIFFERENT_USER,
 }
 
 /**
- * The pause state machine. An account is either running or paused for one reason. A pause the owner chose is the
- * weakest: a warning, a low score, an ended session or a duplicate replaces it, so the owner sees the real reason
- * and not "paused by you". Any other pause keeps its first reason. Only a person leaves the paused state (resume).
+ * The pause state machine. An account is either running or paused for one reason. When a second reason arrives the
+ * stronger one is kept, so the person sees the most serious cause and never "paused by you" over a warning:
+ * owner < session ended < low health < Telegram warning < wrong or duplicate account. On equal strength the first
+ * stays. Only a person leaves the paused state (resume), and never while the account conflicts with another.
  */
 object PauseTransitions {
+    /** Weakest first. The two account conflicts rank above all of these, equal to each other. */
+    private val weakestFirst = listOf(PauseReason.OWNER, PauseReason.SESSION_ENDED, PauseReason.LOW_HEALTH, PauseReason.WARNING)
+
+    fun strength(reason: PauseReason): Int = if (isAccountConflict(reason)) weakestFirst.size else weakestFirst.indexOf(reason)
+
     /** The reason the account is paused for after a pause is requested, given how it was paused before (null = running). */
-    fun after(current: PauseReason?, requested: PauseReason): PauseReason = when {
-        current == null -> requested
-        current == PauseReason.OWNER -> requested
-        else -> current
-    }
+    fun after(current: PauseReason?, requested: PauseReason): PauseReason =
+        if (current == null || strength(requested) > strength(current)) requested else current
+
+    /** The slot and the Telegram account it signed in as do not match. Resume does not help; the slot has to be removed. */
+    fun isAccountConflict(reason: PauseReason): Boolean = reason == PauseReason.DUPLICATE_ACCOUNT || reason == PauseReason.DIFFERENT_USER
 }
 
 /** The states an account row can be in. The first six come from the sign-in; the row is kept after REMOVED. */
@@ -122,18 +134,23 @@ object AccountLimits {
     const val MAX_ACCOUNTS: Int = 10
 }
 
-/** Whether a paused account may be resumed. Only a person resumes it, and never while the score is low. */
+/** Whether a paused account may be resumed. Only a person resumes it, and never while the score is low or the account conflicts. */
 sealed interface ResumeDecision {
     data object Allowed : ResumeDecision
 
     data class RefusedLowHealth(val score: Int) : ResumeDecision
 
+    /** The slot is a duplicate of another, or signed in as someone else. Remove it. */
+    data class RefusedAccountConflict(val reason: PauseReason) : ResumeDecision
+
     data object NotPaused : ResumeDecision
 }
 
 object ResumeRules {
-    fun decide(paused: Boolean, score: Int): ResumeDecision = when {
-        !paused -> ResumeDecision.NotPaused
+    /** [pause] is the reason the account is paused for now, or null when it is running. */
+    fun decide(pause: PauseReason?, score: Int): ResumeDecision = when {
+        pause == null -> ResumeDecision.NotPaused
+        PauseTransitions.isAccountConflict(pause) -> ResumeDecision.RefusedAccountConflict(pause)
         AccountHealth.isBelowPauseLine(score) -> ResumeDecision.RefusedLowHealth(score)
         else -> ResumeDecision.Allowed
     }

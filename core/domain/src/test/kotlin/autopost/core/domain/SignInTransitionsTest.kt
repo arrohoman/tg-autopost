@@ -81,6 +81,20 @@ class SignInTransitionsTest {
     }
 
     @Test
+    fun `a client we close ourselves does not make a signed-in account look signed out`() {
+        val machine = machineAt(SignInStep.READY)
+        machine.markCloseRequested()
+        listOf(SignInState.Closing, SignInState.Closed).forEach {
+            assertEquals(AccountAuthStatus.READY, (machine.offer(it) as SignInMove.Accepted).status)
+        }
+        // An owner's logout still wins over a close.
+        val owner = machineAt(SignInStep.READY)
+        owner.markCloseRequested()
+        owner.markLogOutRequested()
+        assertEquals(AccountAuthStatus.SIGNED_OUT, (owner.offer(SignInState.LoggingOut) as SignInMove.Accepted).status)
+    }
+
+    @Test
     fun `dev builds always use the test DC`() {
         assertTrue(TelegramEnvironment.useTestDc(BuildProfile.DEV, wantsTestDc = false))
         assertTrue(TelegramEnvironment.useTestDc(BuildProfile.DEV, wantsTestDc = true))

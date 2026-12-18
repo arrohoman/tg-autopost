@@ -74,4 +74,15 @@ class TdJsonRuntimeTest {
             }
         }
     }
+
+    @Test
+    fun `a closed client answers at once and never waits for a reply that cannot come`(): Unit = runBlocking {
+        TdJsonRuntime(FakeEngine()).use { runtime ->
+            val client = runtime.newClient()
+            assertIs<TdResponse.Ok>(withTimeout(5_000) { client.send(buildJsonObject { put("@type", "ping") }) })
+            client.close()
+            val after = withTimeout(5_000) { client.send(buildJsonObject { put("@type", "ping") }) }
+            assertEquals(TdResponse.Error(500, "TDLib client closed"), after)
+        }
+    }
 }

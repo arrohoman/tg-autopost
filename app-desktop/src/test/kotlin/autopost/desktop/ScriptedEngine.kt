@@ -19,6 +19,18 @@ internal class ScriptedEngine : TdJsonEngine {
     /** When false, logOut is accepted but the session never ends, as with a network that is down. */
     @Volatile var logOutEnds: Boolean = true
 
+    /** When true a logOut makes the client close without ever reporting that it is logging out (so nothing proves a logout). */
+    @Volatile var logOutSkipsLoggingOut: Boolean = false
+
+    /** When true TDLib refuses the parameters, as with a lost or replaced database key: the client faults and closes. */
+    @Volatile var parametersFail: Boolean = false
+
+    /** When true a close request is accepted but the client never reports Closing and Closed (a slow or stuck client). */
+    @Volatile var ignoreClose: Boolean = false
+
+    /** The state a client reaches after its parameters: ready for a saved session, or waiting for a phone number. */
+    @Volatile var afterParameters: String = "authorizationStateReady"
+
     /** Which Telegram user a client turns out to be (answer to getMe). */
     @Volatile var userIdFor: (clientId: Int) -> Long = { 9000L + it }
     private val parametersSet = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
@@ -32,23 +44,30 @@ internal class ScriptedEngine : TdJsonEngine {
         requests += clientId to request
         val req = Json.parseToJsonElement(request).jsonObject
         val type = req["@type"]!!.jsonPrimitive.content
-        val extra = req["@extra"]!!.jsonPrimitive.content
-        when {
-            // As in real TDLib, almost nothing works until the parameters are set.
-            type !in BEFORE_PARAMETERS && clientId !in parametersSet ->
-                out.put(error(clientId, extra, "Initialization parameters are needed: call setTdlibParameters first"))
-            type == "getMe" -> out.put("""{"@type":"user","id":${userIdFor(clientId)},"@extra":"$extra","@client_id":$clientId}""")
-            else -> out.put("""{"@type":"ok","@extra":"$extra","@client_id":$clientId}""")
-        }
+        out.put(reply(clientId, type, req["@extra"]!!.jsonPrimitive.content))
         if (started.add(clientId)) auth(clientId, "authorizationStateWaitTdlibParameters")
+        changeState(clientId, type)
+    }
+
+    private fun reply(clientId: Int, type: String, extra: String): String = when {
+        // As in real TDLib, almost nothing works until the parameters are set.
+        type !in BEFORE_PARAMETERS && clientId !in parametersSet ->
+            error(clientId, extra, "Initialization parameters are needed: call setTdlibParameters first")
+        type == "setTdlibParameters" && parametersFail -> error(clientId, extra, "Wrong database encryption key")
+        type == "getMe" -> """{"@type":"user","id":${userIdFor(clientId)},"@extra":"$extra","@client_id":$clientId}"""
+        else -> """{"@type":"ok","@extra":"$extra","@client_id":$clientId}"""
+    }
+
+    private fun changeState(clientId: Int, type: String) {
         when {
-            type == "setTdlibParameters" -> {
+            type == "setTdlibParameters" && !parametersFail -> {
                 parametersSet += clientId
-                auth(clientId, "authorizationStateReady")
+                auth(clientId, afterParameters)
             }
-            type == "close" -> listOf("Closing", "Closed").forEach { auth(clientId, "authorizationState$it") }
-            type == "logOut" && logOutEnds && clientId in parametersSet -> listOf("LoggingOut", "Closing", "Closed").forEach {
-                auth(clientId, "authorizationState$it")
+            type == "close" && !ignoreClose -> listOf("Closing", "Closed").forEach { auth(clientId, "authorizationState$it") }
+            type == "logOut" && logOutEnds && clientId in parametersSet -> {
+                val steps = if (logOutSkipsLoggingOut) listOf("Closing", "Closed") else listOf("LoggingOut", "Closing", "Closed")
+                steps.forEach { auth(clientId, "authorizationState$it") }
             }
         }
     }

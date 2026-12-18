@@ -9,6 +9,7 @@ import autopost.core.domain.PauseReason
 import autopost.core.secrets.SecretName
 import autopost.testing.FakeClock
 import autopost.testing.TestProtector
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -42,10 +43,10 @@ class AccountRemovalSafetyTest {
     private val opened = mutableListOf<TelegramService>()
     private val root get() = AppPaths(dir).telegram
 
-    private fun service(logoutWaitMs: Long = 600): TelegramService {
+    private fun service(logoutWaitMs: Long = 600, telegramRoot: Path = root): TelegramService {
         if (!::services.isInitialized) services = (startUp(AppPaths(dir), clock, TestProtector()) as StartupResult.Ready).services
-        return TelegramService(BuildProfile.DEV, root, services, "0.0.1", { Outcome.Ok(engine) }, logoutWaitMs).also {
-            it.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")
+        return TelegramService(BuildProfile.DEV, telegramRoot, services, "0.0.1", { Outcome.Ok(engine) }, logoutWaitMs).also {
+            it.apiKeys.save("12345", "0123456789abcdef0123456789abcdef")
             opened += it
         }
     }
@@ -137,7 +138,7 @@ class AccountRemovalSafetyTest {
         val locked = folder.resolve("db").createDirectories().resolve("td.binlog")
         FileOutputStream(locked.toFile()).use {
             assertEquals(RemoveResult.Failed(RemoveProblem.FOLDER_NOT_DELETED), t.removeAccount(account.id))
-            assertEquals("NEW", services.accounts.byId(account.id)?.status, "the account stays so it can be tried again")
+            assertTrue(services.accounts.byId(account.id)?.status != "REMOVED", "the account stays so it can be tried again")
         }
         assertEquals(RemoveResult.Removed(loggedOut = true), t.removeAccount(account.id))
         assertFalse(folder.exists())
@@ -193,6 +194,9 @@ class AccountRemovalSafetyTest {
         }
         val duplicate = cards.single { it.pause?.reason == PauseReason.DUPLICATE_ACCOUNT }
         assertEquals(null, duplicate.account.telegramUserId)
+        // It cannot be resumed, and its client is closed so nothing runs for the same Telegram account twice.
+        assertEquals(ResumeResult.RefusedAccountConflict(PauseReason.DUPLICATE_ACCOUNT), t.resumeAccount(duplicate.account.id))
+        withTimeout(10_000) { while (engine.requests.count { it.second.contains("\"close\"") } < 1) kotlinx.coroutines.delay(20) }
     }
 
     @Test
@@ -230,6 +234,124 @@ class AccountRemovalSafetyTest {
         }
         withTimeout(10_000) { t.cards.first { list -> list.all { it.account.status == AccountAuthStatus.READY.name } } }
         assertEquals(1, engine.requests.map { it.first }.toSet().size, "one TDLib client")
+    }
+
+    @Test
+    fun `a signed-in account whose client closes before it can say is never treated as signed out`(): Unit = runBlocking {
+        val first = service()
+        val id = first.signInAll(1).single()
+        first.close()
+        engine.parametersFail = true
+        val folder = Path.of(services.accounts.byId(id)!!.sessionFolder)
+
+        val second = service()
+        assertEquals(RemoveResult.Failed(RemoveProblem.LOGOUT_FAILED), second.removeAccount(id))
+        assertTrue(folder.exists(), "nothing is deleted for an account that may still be signed in")
+        assertTrue("tdlib.$id.db_key.sealed" in secretFiles())
+        assertEquals(0, engine.requests.count { it.second.contains("\"logOut\"") }, "no logOut was sent")
+
+        // The person may still choose to remove it from this PC; the card then says the session stays active.
+        assertEquals(RemoveResult.Removed(loggedOut = false), second.removeAccount(id, allowWithoutLogout = true))
+        assertFalse(folder.exists())
+    }
+
+    @Test
+    fun `a status left at signing in by a crash does not skip the logout`(): Unit = runBlocking {
+        val first = service()
+        val id = first.signInAll(1).single()
+        first.close()
+        services.accounts.setStatus(id, "SIGNING_IN", "test")
+
+        assertEquals(RemoveResult.Removed(loggedOut = true), service().removeAccount(id))
+        val logOutClient = engine.requests.single { it.second.contains("\"logOut\"") }.first
+        assertTrue(engine.sentTypes(logOutClient).let { it.indexOf("logOut") > it.indexOf("setTdlibParameters") })
+    }
+
+    @Test
+    fun `an account that is waiting for a phone number has nothing to sign out`(): Unit = runBlocking {
+        engine.afterParameters = "authorizationStateWaitPhoneNumber"
+        val t = service()
+        val id = t.add().id
+        val session = (t.signIn(id) as Outcome.Ok).value
+        withTimeout(10_000) { session.view.first { it.state.step == autopost.core.domain.SignInStep.WAIT_PHONE_NUMBER } }
+
+        assertEquals(RemoveResult.Removed(loggedOut = true), t.removeAccount(id))
+        assertEquals(0, engine.requests.count { it.second.contains("\"logOut\"") })
+    }
+
+    @Test
+    fun `a slot signed in as a different Telegram account is paused, closed and cannot be resumed`(): Unit = runBlocking {
+        engine.userIdFor = { clientId -> if (clientId == 1) 111L else 222L }
+        val first = service()
+        val id = first.signInAll(1).single()
+        withTimeout(10_000) { first.cards.first { list -> list.any { it.account.telegramUserId == 111L } } }
+        first.close()
+
+        val second = service()
+        second.resumeSignedInAccounts()
+        val card = withTimeout(10_000) {
+            second.cards.first { list -> list.any { it.pause?.reason == PauseReason.DIFFERENT_USER } }
+        }.single()
+        assertEquals(111L, card.account.telegramUserId, "the slot stays tied to the user it belongs to")
+        assertEquals(ResumeResult.RefusedAccountConflict(PauseReason.DIFFERENT_USER), second.resumeAccount(id))
+    }
+
+    @Test
+    fun `a client that never confirms its close is replaced on the next sign-in, and closing again does not wait`(): Unit = runBlocking {
+        engine.ignoreClose = true
+        val t = service()
+        val id = t.signInAll(1).single()
+        val first = (t.signIn(id) as Outcome.Ok).value
+
+        assertFalse(first.close(waitMs = 300), "TDLib never said Closed")
+        assertTrue(first.disposed)
+        withTimeout(2_000) { assertFalse(first.close(waitMs = 300)) }
+        val next = (t.signIn(id) as Outcome.Ok).value
+        assertFalse(next === first, "a dead session is never handed out again")
+    }
+
+    @Test
+    fun `no sign-in can start while the account is being removed`(): Unit = runBlocking {
+        val t = service()
+        val id = t.signInAll(1).single()
+        engine.logOutEnds = false
+
+        val removal = async(kotlinx.coroutines.Dispatchers.Default) { t.removeAccount(id) }
+        kotlinx.coroutines.delay(200)
+        assertEquals(Outcome.Err(SignInStartProblem.AccountRemoved), t.signIn(id))
+        assertEquals(RemoveResult.Failed(RemoveProblem.LOGOUT_FAILED), removal.await())
+
+        // Once it failed, the account is an ordinary account again.
+        assertIs<Outcome.Ok<*>>(t.signIn(id))
+    }
+
+    @Test
+    fun `a data folder that sits behind a junction is removed like any other`(): Unit = runBlocking {
+        assumeTrue(isWindows(), "junctions are a Windows thing")
+        val real = dir.resolve("real-telegram").createDirectories()
+        val link = dir.resolve("linked-telegram")
+        val made = ProcessBuilder("cmd", "/c", "mklink", "/J", link.toString(), real.toString()).redirectErrorStream(true).start()
+        assertEquals(0, made.waitFor(), "could not make a junction here")
+
+        val t = service(telegramRoot = link)
+        val account = t.add()
+        val folder = Path.of(account.sessionFolder).createDirectories()
+        folder.resolve("db").createDirectories().resolve("td.binlog").writeText("x")
+
+        assertEquals(RemoveResult.Removed(loggedOut = true), t.removeAccount(account.id))
+        assertFalse(real.resolve("account-${account.id}").exists())
+        assertTrue(real.exists(), "only the account folder is removed, never what the path went through")
+    }
+
+    @Test
+    fun `a close that Telegram did not report as a logout is never taken for one`(): Unit = runBlocking {
+        val t = service()
+        val id = t.signInAll(1).single()
+        val folder = Path.of(services.accounts.byId(id)!!.sessionFolder)
+        engine.logOutSkipsLoggingOut = true
+
+        assertEquals(RemoveResult.Failed(RemoveProblem.LOGOUT_FAILED), t.removeAccount(id))
+        assertTrue(folder.exists(), "the session may still be active on Telegram, so nothing is deleted")
     }
 }
 

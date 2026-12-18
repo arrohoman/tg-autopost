@@ -102,10 +102,14 @@ class AccountHealthTest {
     }
 
     @Test
-    fun `resume is for people, and refused while the score is low`() {
-        assertEquals(ResumeDecision.NotPaused, ResumeRules.decide(paused = false, score = 100))
-        assertEquals(ResumeDecision.Allowed, ResumeRules.decide(paused = true, score = 50))
-        assertEquals(ResumeDecision.RefusedLowHealth(49), ResumeRules.decide(paused = true, score = 49))
+    fun `resume is for people, refused while the score is low and for a conflicting account`() {
+        assertEquals(ResumeDecision.NotPaused, ResumeRules.decide(pause = null, score = 100))
+        assertEquals(ResumeDecision.Allowed, ResumeRules.decide(PauseReason.WARNING, score = 50))
+        assertEquals(ResumeDecision.RefusedLowHealth(49), ResumeRules.decide(PauseReason.OWNER, score = 49))
+        // A duplicate or a different user is refused whatever the score, so a clean score cannot hide it.
+        for (reason in listOf(PauseReason.DUPLICATE_ACCOUNT, PauseReason.DIFFERENT_USER)) {
+            assertEquals(ResumeDecision.RefusedAccountConflict(reason), ResumeRules.decide(reason, score = 100))
+        }
     }
 
     @Test

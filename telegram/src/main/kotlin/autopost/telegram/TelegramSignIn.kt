@@ -119,15 +119,30 @@ class TelegramSignIn(
     }
 
     /**
-     * Closes the client without signing out; the session stays for the next start. True when TDLib confirmed it is
-     * closed, so its files are no longer in use. False when it did not answer in time: do not delete its files then.
+     * True once TDLib reported that the session is being logged out (authorizationStateLoggingOut). A client that was only
+     * closed never passes through that state, so this is the proof that the session is really over on Telegram's side.
      */
-    suspend fun close(): Boolean {
+    @Volatile var sawLoggingOut: Boolean = false
+        private set
+
+    /** True once the client's handle is closed. A disposed session is never used again; sign in starts a new one. */
+    @Volatile var disposed: Boolean = false
+        private set
+
+    /**
+     * Closes the client without signing out; the session stays for the next start. True when TDLib confirmed it is
+     * closed, so its files are no longer in use. False when it did not answer within [waitMs]: do not delete its files
+     * then. Closing again does nothing and gives the same answer, so it can never wait on a client that is gone.
+     */
+    suspend fun close(waitMs: Long = CLOSE_TIMEOUT_MS): Boolean {
+        if (disposed) return view.value.state.step == SignInStep.CLOSED
+        machine.markCloseRequested()
         var closed = view.value.state.step == SignInStep.CLOSED
         if (!closed) {
             client.send(request("close"))
-            closed = withTimeoutOrNull(CLOSE_TIMEOUT_MS) { view.first { it.state.step == SignInStep.CLOSED } } != null
+            closed = withTimeoutOrNull(waitMs) { view.first { it.state.step == SignInStep.CLOSED } } != null
         }
+        disposed = true
         collector?.cancel()
         client.close()
         return closed
@@ -147,6 +162,7 @@ class TelegramSignIn(
             is SignInMove.Rejected -> fault("unexpected sign-in step ${move.from} -> ${move.to}")
             is SignInMove.Accepted -> {
                 log.info("Sign-in step ${move.from} -> ${move.to.step}, status ${move.status}")
+                if (move.to.step == SignInStep.LOGGING_OUT) sawLoggingOut = true
                 _view.value = SignInView(move.to, move.status, lastError = null, fault = _view.value.fault)
                 onStatus(move.status)
                 react(move.to)
@@ -196,6 +212,7 @@ class TelegramSignIn(
     private suspend fun fault(reason: String) {
         log.warn("Sign-in held: $reason")
         _view.value = _view.value.copy(fault = reason)
+        machine.markCloseRequested()
         if (machine.state.step != SignInStep.CLOSED) client.send(request("close"))
     }
 

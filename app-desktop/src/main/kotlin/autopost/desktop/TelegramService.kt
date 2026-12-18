@@ -20,7 +20,6 @@ import autopost.core.domain.getOrNull
 import autopost.core.domain.map
 import autopost.core.logging.LogChannel
 import autopost.core.logging.Logs
-import autopost.core.secrets.Secret
 import autopost.core.secrets.SecretName
 import autopost.core.secrets.SecretStore
 import autopost.core.secrets.getOrCreate
@@ -59,8 +58,6 @@ sealed interface SignInStartProblem {
     data object AccountRemoved : SignInStartProblem
 }
 
-enum class ApiKeyProblem { BAD_API_ID, BAD_API_HASH, NOT_SAVED }
-
 /**
  * The app's Telegram side: one TDLib client per account, each with its own folder and DPAPI-protected
  * database key. Dev builds always use Telegram's test DC (guardrail 12).
@@ -74,6 +71,9 @@ class TelegramService(
     private val logoutWaitMs: Long = LOGOUT_WAIT_MS,
 ) : AutoCloseable {
     private val secrets: SecretStore = services.secrets
+
+    /** The Telegram api_id and api_hash, kept in the secret store. */
+    val apiKeys: TelegramApiKeys = TelegramApiKeys(services.secrets)
     private val accounts: AccountRepository = services.accounts
     private val health: AccountHealthRepository = services.health
     private val logs: Logs = services.logs
@@ -81,6 +81,7 @@ class TelegramService(
     private val log = logs.logger(LogChannel.TDLIB, "telegram")
     private var runtime: TdJsonRuntime? = null
     private val sessions = ConcurrentHashMap<Long, TelegramSignIn>()
+    private val removing: MutableSet<Long> = ConcurrentHashMap.newKeySet()
     private val signInLock = ReentrantLock()
     private val refreshLock = ReentrantLock()
     private val remover = AccountRemover(
@@ -89,9 +90,10 @@ class TelegramService(
         object : SessionAccess {
             override fun live(accountId: Long): TelegramSignIn? = sessions[accountId]
 
-            override fun open(accountId: Long): Outcome<TelegramSignIn, SignInStartProblem> = signIn(accountId)
+            override fun open(accountId: Long): Outcome<TelegramSignIn, SignInStartProblem> = openSession(accountId, forRemoval = true)
         },
         logoutWaitMs,
+        removing,
         ::refresh,
     )
     private val _cards = MutableStateFlow(health.cards())
@@ -103,18 +105,6 @@ class TelegramService(
     val accountList: Flow<List<AccountRecord>> = cards.map { list -> list.map { it.account } }
 
     val usesTestDc: Boolean get() = TelegramEnvironment.useTestDc(profile, wantsTestDc = false)
-
-    fun apiKeysSaved(): Boolean = secret(SecretName.TELEGRAM_API_ID) != null && secret(SecretName.TELEGRAM_API_HASH) != null
-
-    fun saveApiKeys(apiId: String, apiHash: String): ApiKeyProblem? {
-        val id = apiId.trim()
-        val hash = apiHash.trim().lowercase()
-        if (id.toIntOrNull()?.takeIf { it > 0 } == null) return ApiKeyProblem.BAD_API_ID
-        if (!API_HASH.matches(hash)) return ApiKeyProblem.BAD_API_HASH
-        val saved = secrets.put(SecretName.TELEGRAM_API_ID, Secret.of(id)) is Outcome.Ok &&
-            secrets.put(SecretName.TELEGRAM_API_HASH, Secret.of(hash)) is Outcome.Ok
-        return if (saved) null else ApiKeyProblem.NOT_SAVED
-    }
 
     fun addAccount(): Outcome<AccountRecord, AccountLimitReached> {
         val label = "Account ${accounts.all().size + 1}"
@@ -146,16 +136,21 @@ class TelegramService(
     /** Removes every account, for uninstalling. Goes on past a failure; the result says what happened to each. */
     suspend fun removeAllAccounts(allowWithoutLogout: Boolean): Map<Long, RemoveResult> = remover.removeAll(allowWithoutLogout)
 
-    /** The account's live sign-in, or a new one on a fresh client. */
-    fun signIn(accountId: Long): Outcome<TelegramSignIn, SignInStartProblem> = signInLock.withLock {
-        sessions[accountId]?.let { return@withLock Outcome.Ok(it) }
+    /** The account's live sign-in, or a new one on a fresh client. Refused while the account is being removed. */
+    fun signIn(accountId: Long): Outcome<TelegramSignIn, SignInStartProblem> = openSession(accountId, forRemoval = false)
+
+    /** [forRemoval] is the remover's own way in: it needs the client to sign the account out, so it may pass the removing mark. */
+    private fun openSession(accountId: Long, forRemoval: Boolean): Outcome<TelegramSignIn, SignInStartProblem> = signInLock.withLock {
+        // A session being removed, or one whose client has been closed, is never handed out.
+        if (!forRemoval && accountId in removing) return@withLock Outcome.Err(SignInStartProblem.AccountRemoved)
+        sessions[accountId]?.takeUnless { it.disposed }?.let { return@withLock Outcome.Ok(it) }
         val prepared = configFor(accountId).flatMap { config -> runtime().map { rt -> config to rt } }
         prepared.map { (config, rt) -> startSession(accountId, config, rt) }
     }
 
     private fun configFor(accountId: Long): Outcome<TdlibConfig, SignInStartProblem> {
-        val apiId = secret(SecretName.TELEGRAM_API_ID)?.reveal()?.toIntOrNull()
-        val apiHash = secret(SecretName.TELEGRAM_API_HASH)
+        val apiId = apiKeys.apiId()
+        val apiHash = apiKeys.apiHash()
         if (apiId == null || apiHash == null) return Outcome.Err(SignInStartProblem.NoApiKeys)
         // A removed account never comes back: no key, no folder, no client.
         val account = accounts.byId(accountId)?.takeIf { it.status != AccountStatus.REMOVED.name }
@@ -196,7 +191,7 @@ class TelegramService(
 
     /** Reconnects accounts that were signed in, so a session ended elsewhere is noticed at start. */
     fun resumeSignedInAccounts() {
-        if (!apiKeysSaved()) return
+        if (!apiKeys.saved()) return
         accounts.all().filter { it.status == AccountAuthStatus.READY.name }.forEach { account ->
             val result = signIn(account.id)
             if (result is Outcome.Err) log.warn("Could not resume account ${account.id}: ${result.error}")
@@ -218,11 +213,20 @@ class TelegramService(
 
     /** Ties the Telegram user to its slot. The same Telegram account in a second slot is paused, not linked. */
     private fun onReady(accountId: Long, telegramUserId: Long) {
+        // The remover is signing this account out. Nothing here may relink it or close its client under it.
+        if (accountId in removing) return
         when (val link = health.linkTelegramUser(accountId, telegramUserId, LOCAL_USER)) {
-            is LinkResult.Duplicate -> log.warn("Account $accountId is the same Telegram account as ${link.existingAccountId}; paused")
+            is LinkResult.Duplicate -> stopConflicting(accountId, "is the same Telegram account as account ${link.existingAccountId}")
+            is LinkResult.DifferentUser -> stopConflicting(accountId, "was signed in as a different Telegram account than it belongs to")
             is LinkResult.Linked, LinkResult.AccountRemoved -> Unit
         }
         refresh()
+    }
+
+    /** The slot is paused for good reason; its client is closed too, so nothing runs for an account that conflicts. */
+    private fun stopConflicting(accountId: Long, why: String) {
+        log.warn("Account $accountId $why; paused and its client closed")
+        scope.launch { sessions[accountId]?.close() }
     }
 
     /** Computes the cards and publishes them under one lock, so an older snapshot can never overwrite a newer one. */
@@ -239,15 +243,12 @@ class TelegramService(
         }
     }
 
-    private fun secret(name: SecretName): Secret? = (secrets.get(name) as? Outcome.Ok)?.value
-
     override fun close() {
         runtime?.close()
     }
 
     private companion object {
         const val LOCAL_USER = "local-user"
-        val API_HASH = Regex("[0-9a-f]{32}")
     }
 }
 

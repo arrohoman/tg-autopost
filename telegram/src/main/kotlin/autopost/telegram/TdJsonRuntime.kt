@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -93,13 +94,21 @@ internal class TdJsonClient(private val runtime: TdJsonRuntime, val clientId: In
 
     override val updates: Flow<JsonObject> = updateChannel.receiveAsFlow()
 
+    @Volatile private var closed = false
+
     override suspend fun send(request: JsonObject): TdResponse {
+        if (closed) return CLOSED_REPLY
         val extra = runtime.nextExtra()
         val reply = CompletableDeferred<TdResponse>()
         pending[extra] = reply
+        // Closed between the check and now: nobody will ever answer this one.
+        if (closed) {
+            pending.remove(extra)
+            return CLOSED_REPLY
+        }
         runtime.send(clientId, JsonObject(request + ("@extra" to JsonPrimitive(extra))))
         return try {
-            reply.await()
+            withTimeoutOrNull(REPLY_TIMEOUT_MS) { reply.await() } ?: TdResponse.Error(TIMEOUT_CODE, "TDLib did not answer in time")
         } finally {
             pending.remove(extra)
         }
@@ -112,7 +121,8 @@ internal class TdJsonClient(private val runtime: TdJsonRuntime, val clientId: In
     }
 
     fun failPending() {
-        pending.values.forEach { it.complete(TdResponse.Error(CLOSED_CODE, "TDLib runtime closed")) }
+        closed = true
+        pending.values.forEach { it.complete(CLOSED_REPLY) }
         pending.clear()
         updateChannel.close()
     }
@@ -130,6 +140,9 @@ internal class TdJsonClient(private val runtime: TdJsonRuntime, val clientId: In
 
     private companion object {
         const val CLOSED_CODE = 500
+        const val TIMEOUT_CODE = 408
+        const val REPLY_TIMEOUT_MS = 60_000L
+        val CLOSED_REPLY = TdResponse.Error(CLOSED_CODE, "TDLib client closed")
     }
 }
 
