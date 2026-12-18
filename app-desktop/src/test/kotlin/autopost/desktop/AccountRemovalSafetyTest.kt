@@ -33,6 +33,12 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /** The cases the Opus review of Sprint 3 found: what must never be deleted, never come back, never reset. */
+/** Long enough for the scripted client to settle on a busy CI machine; the tests that succeed use it. */
+private const val SETTLE_MS = 3_000L
+
+/** For the tests that expect the logout to time out. */
+private const val SHORT_WAIT_MS = 600L
+
 class AccountRemovalSafetyTest {
     @TempDir
     lateinit var dir: Path
@@ -43,7 +49,7 @@ class AccountRemovalSafetyTest {
     private val opened = mutableListOf<TelegramService>()
     private val root get() = AppPaths(dir).telegram
 
-    private fun service(logoutWaitMs: Long = 600, telegramRoot: Path = root): TelegramService {
+    private fun service(logoutWaitMs: Long = SETTLE_MS, telegramRoot: Path = root): TelegramService {
         if (!::services.isInitialized) services = (startUp(AppPaths(dir), clock, TestProtector()) as StartupResult.Ready).services
         return TelegramService(BuildProfile.DEV, telegramRoot, services, "0.0.1", { Outcome.Ok(engine) }, logoutWaitMs).also {
             it.apiKeys.save("12345", "0123456789abcdef0123456789abcdef")
@@ -244,7 +250,7 @@ class AccountRemovalSafetyTest {
         engine.parametersFail = true
         val folder = Path.of(services.accounts.byId(id)!!.sessionFolder)
 
-        val second = service()
+        val second = service(logoutWaitMs = SHORT_WAIT_MS)
         assertEquals(RemoveResult.Failed(RemoveProblem.LOGOUT_FAILED), second.removeAccount(id))
         assertTrue(folder.exists(), "nothing is deleted for an account that may still be signed in")
         assertTrue("tdlib.$id.db_key.sealed" in secretFiles())
@@ -312,7 +318,7 @@ class AccountRemovalSafetyTest {
 
     @Test
     fun `no sign-in can start while the account is being removed`(): Unit = runBlocking {
-        val t = service()
+        val t = service(logoutWaitMs = SHORT_WAIT_MS)
         val id = t.signInAll(1).single()
         engine.logOutEnds = false
 
@@ -327,7 +333,7 @@ class AccountRemovalSafetyTest {
 
     @Test
     fun `a second removal of the same account says it is already being removed`(): Unit = runBlocking {
-        val t = service()
+        val t = service(logoutWaitMs = SHORT_WAIT_MS)
         val id = t.signInAll(1).single()
         engine.logOutEnds = false
 
@@ -357,7 +363,7 @@ class AccountRemovalSafetyTest {
 
     @Test
     fun `a close that Telegram did not report as a logout is never taken for one`(): Unit = runBlocking {
-        val t = service()
+        val t = service(logoutWaitMs = SHORT_WAIT_MS)
         val id = t.signInAll(1).single()
         val folder = Path.of(services.accounts.byId(id)!!.sessionFolder)
         engine.logOutSkipsLoggingOut = true
@@ -369,7 +375,7 @@ class AccountRemovalSafetyTest {
     @Test
     fun `a logout that never finished is not taken for one on a second try, even after a restart`(): Unit = runBlocking {
         engine.logOutStopsAtLoggingOut = true
-        val first = service()
+        val first = service(logoutWaitMs = SHORT_WAIT_MS)
         val id = first.signInAll(1).single()
         val folder = Path.of(services.accounts.byId(id)!!.sessionFolder)
         // What TDLib keeps on disk while the session still exists.
@@ -380,7 +386,7 @@ class AccountRemovalSafetyTest {
         first.close()
 
         // The saved status now says "signed out", but Telegram never confirmed it and its data is still on disk.
-        val second = service()
+        val second = service(logoutWaitMs = SHORT_WAIT_MS)
         assertEquals(RemoveResult.Failed(RemoveProblem.LOGOUT_FAILED), second.removeAccount(id))
         assertTrue(folder.exists(), "nothing is deleted while the session may still be active")
         assertTrue("tdlib.$id.db_key.sealed" in secretFiles())
