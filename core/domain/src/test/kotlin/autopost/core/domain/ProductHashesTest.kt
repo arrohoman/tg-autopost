@@ -84,16 +84,19 @@ class ProductHashesTest {
     // ---- price jump
 
     @Test
-    fun `a rise above 30 percent holds, 30 percent exactly does not`() {
-        assertFalse(PriceRules.holds(Money(1000, "USD"), Money(1300, "USD")))
-        assertTrue(PriceRules.holds(Money(1000, "USD"), Money(1301, "USD")))
+    fun `a change of 30 percent or more holds, either way`() {
+        assertFalse(PriceRules.holds(Money(1000, "USD"), Money(1299, "USD")))
+        assertTrue(PriceRules.holds(Money(1000, "USD"), Money(1300, "USD")))
+        assertFalse(PriceRules.holds(Money(1000, "USD"), Money(701, "USD")))
+        assertTrue(PriceRules.holds(Money(1000, "USD"), Money(700, "USD")))
+        assertTrue(PriceRules.holds(Money(1000, "USD"), Money(10, "USD")))
     }
 
     @Test
-    fun `small rises, drops and the same price never hold`() {
+    fun `small changes and the same price never hold`() {
         assertFalse(PriceRules.holds(Money(1000, "USD"), Money(1000, "USD")))
         assertFalse(PriceRules.holds(Money(1000, "USD"), Money(1100, "USD")))
-        assertFalse(PriceRules.holds(Money(1000, "USD"), Money(10, "USD")))
+        assertFalse(PriceRules.holds(Money(1000, "USD"), Money(900, "USD")))
     }
 
     @Test
@@ -104,7 +107,7 @@ class ProductHashesTest {
     }
 
     @Test
-    fun `a rise from zero holds and the threshold can be changed`() {
+    fun `a change from zero holds and the threshold can be changed`() {
         assertTrue(PriceRules.holds(Money(0, "USD"), Money(1, "USD")))
         assertTrue(PriceRules.holds(Money(1000, "USD"), Money(1200, "USD"), percent = 10))
         assertFalse(PriceRules.holds(Money(1000, "USD"), Money(1200, "USD"), percent = 50))
@@ -114,6 +117,7 @@ class ProductHashesTest {
     fun `the largest allowed price does not overflow`() {
         assertTrue(PriceRules.holds(Money(1, "USD"), Money(Money.MAX_MINOR, "USD")))
         assertFalse(PriceRules.holds(Money(Money.MAX_MINOR, "USD"), Money(Money.MAX_MINOR, "USD")))
+        assertTrue(PriceRules.holds(Money(Money.MAX_MINOR, "USD"), Money(1, "USD")))
     }
 
     // ---- failed-check alerts

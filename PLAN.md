@@ -226,10 +226,12 @@ Every sprint is built and reviewed on Opus 5.5 (`claude-opus-5-5`). No other mod
     - A deleted channel post archives its product (a person did that, and it can be brought back), with its own history row.
     - An answer of "not modified" is applied as "nothing changed since last time", so it keeps a held price held and counts as a good load.
   - Not done: no screen yet (the Sources and Products screens come with Sprint 8's approval queue); nothing starts the 2-hour loop inside the app yet (`CheckRunner.runForever` is built and tested, wiring it into `app-desktop` belongs with those screens); the MSI does not ship the Python runtime yet (the build script exists and runs in CI; packaging is Sprint 15).
-  - **Revision of 2026-12-18: what the new, simpler Sprint 5 changes in what is built.** Not changed yet (docs only):
-    - Built beyond the new scope (moved to v1.1): "Restocked" only after 2 in-stock loads (the new scope says Sold out goes back to Active as soon as it is in stock again), the mass-loss guard and the suspicious-page handling. They are stricter, not looser, but they differ from the new v1.0 behaviour and caused most of the review rounds.
-    - Not built as the new scope says: product states are their own table (`ProductTransitions`), not on the shared `StateMachine`; the price-jump hold is in `PriceJump`, not `PriceRules`, and holds only a rise above 30% (and a new currency), where the new scope says a change of 30% or more, either way.
-    - The shared kit is Sprint 4 work that is not built yet, so Sprint 5 can only be finished after it.
+  - **Aligned to the revised Sprint 5 scope (2026-12-18, on Opus 5.5), after the shared kit was built:**
+    - Product states run on the shared `StateMachine`, every move with its reason; the table passes the kit's table check.
+    - Sold out goes back to Active as soon as a load shows the product in stock (the two-load restock rule is gone; a delisted product listed again is Active or Sold out at once).
+    - The price-jump hold is `PriceRules.holds`: a change of 30% or more either way, or a new currency, holds the product's posts until a person confirms the new price.
+    - Moved out to v1.1, as the plan says: the mass-loss guard (many products vanishing at once held instead of delisted) and the empty-page rule (a page that reads as empty now counts every product as not found, as any good load does). The channel's all-posts-vanished guard stays: it protects against a bad Telegram reply, not a changed site.
+    - Kept from the reviews because they are about correctness, not the advanced cases: the strict price grammar, feeds not judging entries that fell off them, "not modified" repeating the last accepted load, a 404 on a page with several products counted as a failed load, a changed product address keeping its history.
 ### Sprint 6: Templates and images
 - **Goal:** each product gets its image per template and language.
 - **Scope:** template file format (text boxes, font, size, colour, alignment, max width, mirrored RTL version, shrink to fit); Pillow rendering with libraqm and fribidi.dll; Noto fonts for all 10 languages; image key includes data hash; cleanup of unused files after 30 days; photo metadata removed.

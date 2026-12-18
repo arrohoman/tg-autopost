@@ -40,7 +40,7 @@ data class CatalogProduct(
     val link: String,
     val productType: ProductType,
     val state: ProductState,
-    /** The last confirmed price. A rise that is waiting for a person is in [pendingPrice], never here. */
+    /** The last confirmed price. A change that is waiting for a person is in [pendingPrice], never here. */
     val price: Money?,
     /** What the last good load said about stock. The state, not this, decides whether a product can be posted. */
     val inStock: Boolean,

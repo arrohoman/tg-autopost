@@ -28,7 +28,7 @@ object Defaults {
         typingStatus = false,
     )
 
-    /** A new price this much above the last one holds the product for one confirmation (Sprint 5). */
+    /** A price change of this much or more, either way, holds the product until a person confirms it (Sprint 5). */
     const val PRICE_JUMP_PERCENT: Int = 30
 
     /** Joins per account per day (Sprint 12, CLAUDE.md guardrail 5). */

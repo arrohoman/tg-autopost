@@ -16,13 +16,15 @@ object PriceRules {
     private const val PERCENT_BASE = 100L
 
     /**
-     * Does a newly seen price wait for a person before it is used? A rise of more than [percent] (default from Settings,
-     * 30%) or a change of currency holds. A missing price on either side never does.
+     * Does a newly seen price wait for a person before it is used? A change of [percent] or more either way (default
+     * from Settings, 30%), or a change of currency, holds the product's posts until a person confirms the new price.
+     * The same price never holds, and a missing price on either side never does.
      */
     fun holds(confirmed: Money?, seen: Money?, percent: Int = Defaults.PRICE_JUMP_PERCENT): Boolean {
-        if (confirmed == null || seen == null) return false
+        if (confirmed == null || seen == null || confirmed == seen) return false
         if (confirmed.currency != seen.currency) return true
-        return seen.minor * PERCENT_BASE > confirmed.minor * (PERCENT_BASE + percent)
+        val change = kotlin.math.abs(seen.minor - confirmed.minor)
+        return change * PERCENT_BASE >= confirmed.minor * percent
     }
 
     private const val CURRENCY = "(?:[$€£₹৳₨]|(?<![A-Za-z])[A-Z]{3}(?![A-Za-z]))"

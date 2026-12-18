@@ -33,7 +33,6 @@ CREATE TABLE product (
     in_stock INTEGER NOT NULL CHECK (in_stock IN (0, 1)),
     content_hash TEXT NOT NULL,
     offer_hash TEXT NOT NULL,
-    restock_streak INTEGER NOT NULL DEFAULT 0,
     failed_loads INTEGER NOT NULL DEFAULT 0,
     not_found_loads INTEGER NOT NULL DEFAULT 0,
     pending_price_minor INTEGER,

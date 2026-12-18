@@ -26,14 +26,16 @@ fun interface SourceCheck {
 /**
  * Reads one website page or feed and tells every product in it what happened. The rules:
  *
- * - A failed load never says "not found". A page that parses to nothing is a failed load.
- * - A page that suddenly lacks most of its live products is suspicious (a changed layout or a block page): the products
- *   still on it are taken in, the missing ones are not judged, and only after [MASS_LOSS_CONFIRMATIONS] checks in a row
- *   showing the same loss is it accepted. So a real clear-out is accepted after a few hours, and nothing stays stuck.
- * - A feed carries only its newest entries: a product that falls off it is not judged at all (it is never refreshed either,
- *   so its last good load ages and the failed-check alert names it).
+ * - A failed load never says "not found".
+ * - A good load says what is on the page: products on it are refreshed (and new ones added), products missing from it
+ *   count one "not found"; three in a row delist a product.
+ * - A feed carries only its newest entries: a product that falls off it is not judged at all (it is never refreshed
+ *   either, so its last good load ages and the failed-check alert names it).
  * - "Not modified" repeats the last accepted load: products in it are refreshed, products missing from it are still
  *   missing, and on a feed products that had fallen off stay untouched.
+ *
+ * The mass-loss guard and suspicious-page handling (many products vanishing at once, an empty or block page held as a
+ * failed load) are v1.1 work (PLAN.md, "Deferred to v1.1").
  */
 class ProductChecker(private val repo: ProductRepository, private val sources: ProductSources, private val loader: SourceLoader) :
     SourceCheck {
@@ -49,32 +51,12 @@ class ProductChecker(private val repo: ProductRepository, private val sources: P
         return report
     }
 
-    /**
-     * Products that are on sale as far as we know: not archived, not delisted, not already counted missing, and in the last
-     * accepted load. Products a suspicious page showed are never in it, so they cannot water the count down.
-     */
-    private fun live(source: CatalogSource): List<CatalogProduct> = repo.products(source.id).filter {
-        it.state in LIVE_STATES && it.counters.notFoundLoads == 0 && inLastLoad(source, it)
-    }
-
     /** Seen in the last accepted load. A load that was cut short has already marked its products with the next number. */
     private fun inLastLoad(source: CatalogSource, product: CatalogProduct): Boolean =
         source.goodLoads == 0L || product.seenInLoad >= source.goodLoads
 
     private fun applyItems(source: CatalogSource, load: SourceLoad.Items): CheckReport {
-        if (load.items.isEmpty()) return failAll(source, "no products were found on the page")
         val seen = load.items.map { it.externalId }.toSet()
-        // Live products missing now that were not missing in every one of the suspicious checks before: not judged yet.
-        var spared = emptySet<String>()
-        if (source.kind != SourceKind.FEED) {
-            val live = live(source)
-            val missing = live.filter { it.externalId !in seen }
-            if (live.size >= MASS_LOSS_MIN && missing.size * 2 > live.size) {
-                val suspicion = sources.suspect(source.id, missing.map { it.externalId }.toSet())
-                if (suspicion.count < MASS_LOSS_CONFIRMATIONS) return suspiciousLoss(source, load, missing, suspicion.count)
-                spared = missing.map { it.externalId }.toSet() - suspicion.missingEveryTime
-            }
-        }
         // The load is numbered first and saved last, with its validators: if the run dies half way, the next check loads the
         // page again in full, and the products already marked still count as seen.
         val loadNumber = source.goodLoads + 1
@@ -82,28 +64,12 @@ class ProductChecker(private val repo: ProductRepository, private val sources: P
         var report = ingestAll(source, load, loadNumber)
         if (source.kind != SourceKind.FEED) {
             repo.products(source.id).filter { it.externalId !in seen && it.state != ProductState.ARCHIVED }.forEach {
-                if (it.externalId in spared) {
-                    repo.applyCheck(it.id, CheckResult.LoadFailed("missing in only some of the suspicious checks"))
-                } else {
-                    repo.applyCheck(it.id, CheckResult.NotFound)
-                    report = report.copy(notFound = report.notFound + 1)
-                }
+                repo.applyCheck(it.id, CheckResult.NotFound)
+                report = report.copy(notFound = report.notFound + 1)
             }
         }
         sources.acceptGoodLoad(source.id, load.etag, load.lastModified)
         return report
-    }
-
-    /**
-     * Known products still on the page are updated; the missing ones are not judged yet; nothing new is added from a page
-     * that may be the wrong page (a redirect to a home page, a changed layout matching other blocks).
-     */
-    private fun suspiciousLoss(source: CatalogSource, load: SourceLoad.Items, missing: List<CatalogProduct>, count: Int): CheckReport {
-        val reason = "most known products vanished from the page at once (check $count of $MASS_LOSS_CONFIRMATIONS); not judging them yet"
-        val known = load.items.filter { repo.productFor(source.id, it.externalId) != null }
-        val report = ingestAll(source, load.copy(items = known), loadNumber = null)
-        missing.forEach { repo.applyCheck(it.id, CheckResult.LoadFailed(reason)) }
-        return report.copy(failed = reason)
     }
 
     private fun ingestAll(source: CatalogSource, load: SourceLoad.Items, loadNumber: Long?): CheckReport =
@@ -149,9 +115,7 @@ class ProductChecker(private val repo: ProductRepository, private val sources: P
             }
         }
 
-    companion object {
-        const val MASS_LOSS_MIN = 3
-        const val MASS_LOSS_CONFIRMATIONS = 3
-        private val LIVE_STATES = setOf(ProductState.ACTIVE, ProductState.SOLD_OUT, ProductState.UNKNOWN)
+    private companion object {
+        val LIVE_STATES = setOf(ProductState.ACTIVE, ProductState.SOLD_OUT, ProductState.UNKNOWN)
     }
 }

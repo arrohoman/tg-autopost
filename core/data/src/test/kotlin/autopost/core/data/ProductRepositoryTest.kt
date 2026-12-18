@@ -320,12 +320,22 @@ class ProductRepositoryTest {
     // ---------------------------------------------------------------------------------------------- states
 
     @Test
-    fun `a sold out product is ACTIVE again only after two in-stock loads`(): Unit = withKit {
+    fun `a sold out product is ACTIVE again as soon as a load shows it in stock`(): Unit = withKit {
         val id = create(listing(inStock = false))
         load(id, listing())
-        assertEquals(ProductState.SOLD_OUT, repo.product(id)?.state)
-        load(id, listing())
         assertEquals(ProductState.ACTIVE, repo.product(id)?.state)
+    }
+
+    @Test
+    fun `a price drop of 30 percent or more is held too`(): Unit = withKit {
+        val id = create(listing(price = usd(1000)))
+        val applied = load(id, listing(price = usd(600)))
+        assertTrue(applied.priceHeld)
+        assertEquals(usd(1000), repo.product(id)?.price)
+        assertEquals(usd(600), repo.product(id)?.pendingPrice)
+        load(id, listing(price = usd(800)))
+        assertEquals(usd(800), repo.product(id)?.price) // a 20% change is just the new price
+        assertNull(repo.product(id)?.pendingPrice)
     }
 
     @Test

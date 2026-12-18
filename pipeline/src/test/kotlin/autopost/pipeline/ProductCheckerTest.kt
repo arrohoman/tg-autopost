@@ -83,15 +83,17 @@ class ProductCheckerTest {
     }
 
     @Test
-    fun `a page that reads as empty is a failed load, so a layout change cannot delist a catalog`(): Unit = withKit {
+    fun `a page that reads as empty counts every product as not found (the empty-page guard is v1_1 work)`(): Unit = withKit {
         run()
         helper.answer = { _, _ -> okPage() }
-        repeat(10) { assertEquals("no products were found on the page", run().failed) }
-        assertEquals(ProductState.UNKNOWN, only().state)
+        repeat(2) { run() }
+        assertEquals(ProductState.ACTIVE, only().state)
+        run()
+        assertEquals(ProductState.DELISTED, only().state)
     }
 
     @Test
-    fun `a product missing from a good listing is delisted after 3 loads, and comes back as sold out`(): Unit = withKit {
+    fun `a product missing from a good listing is delisted after 3 loads, and comes back when listed again`(): Unit = withKit {
         helper.answer = { _, _ -> okPage(item("a"), item("b", title = "Other pack")) }
         run()
         helper.answer = { _, _ -> okPage(item("a")) }
@@ -102,7 +104,7 @@ class ProductCheckerTest {
         assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "a")?.state)
         helper.answer = { _, _ -> okPage(item("a"), item("b", title = "Other pack")) }
         run()
-        assertEquals(ProductState.SOLD_OUT, db.repo.productFor(source.id, "b")?.state)
+        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "b")?.state)
     }
 
     @Test
@@ -129,13 +131,11 @@ class ProductCheckerTest {
     }
 
     @Test
-    fun `a sold out product is back after two loads in stock`(): Unit = withKit {
+    fun `a sold out product is back as soon as a load shows it in stock`(): Unit = withKit {
         helper.answer = { _, _ -> okPage(item(inStock = false)) }
         run()
         assertEquals(ProductState.SOLD_OUT, only().state)
         helper.answer = { _, _ -> okPage(item()) }
-        run()
-        assertEquals(ProductState.SOLD_OUT, only().state)
         run()
         assertEquals(ProductState.ACTIVE, only().state)
     }
@@ -218,40 +218,6 @@ class ProductCheckerTest {
     }
 
     @Test
-    fun `a page that loses most known products at once is held for 3 checks, updating only what it already knew`(): Unit = withKit {
-        helper.answer = { _, _ -> okPage(item("a"), item("b", title = "B"), item("c", title = "C"), item("d", title = "D")) }
-        run()
-        helper.answer = { _, _ -> okPage(item("a", price = 450L to "USD"), item("e", title = "E")) }
-        val first = run()
-        assertEquals("most known products vanished from the page at once (check 1 of 3); not judging them yet", first.failed)
-        // A known product on the page is updated; nothing new is added from a page that may be the wrong one.
-        assertEquals(Money(450, "USD"), db.repo.productFor(source.id, "a")?.price)
-        assertNull(db.repo.productFor(source.id, "e"))
-        assertEquals(1L, db.repo.productFor(source.id, "b")?.counters?.failedLoads?.toLong())
-        assertTrue(run().failed!!.contains("check 2 of 3"))
-        // The third check showing the same loss accepts it: the new product comes in, the missing ones count as not found.
-        assertNull(run().failed)
-        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "e")?.state)
-        assertEquals(1, db.repo.productFor(source.id, "b")?.counters?.notFoundLoads)
-        repeat(2) { run() }
-        assertEquals(ProductState.DELISTED, db.repo.productFor(source.id, "b")?.state)
-        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "a")?.state)
-    }
-
-    @Test
-    fun `a wrong page showing as many other products as were lost still needs 3 checks`(): Unit = withKit {
-        val real = listOf("a", "b", "c", "d")
-        helper.answer = { _, _ -> okPage(*real.map { item(it, title = "Pack $it") }.toTypedArray()) }
-        run()
-        // A redirect to a home page of the same shop: four other blocks, none of the real products.
-        helper.answer = { _, _ -> okPage(*listOf("w", "x", "y", "z").map { item(it, title = "Banner $it") }.toTypedArray()) }
-        assertTrue(run().failed!!.contains("check 1 of 3"))
-        assertTrue(run().failed!!.contains("check 2 of 3"))
-        assertEquals(4, db.repo.products(source.id).size)
-        assertTrue(db.repo.products(source.id).all { it.counters.notFoundLoads == 0 })
-    }
-
-    @Test
     fun `a load cut short does not make a later not modified answer delist anything`(): Unit = withKit {
         helper.answer = { _, _ -> okPage(item("a"), item("b", title = "B"), etag = "\"v1\"") }
         run()
@@ -298,9 +264,9 @@ class ProductCheckerTest {
         }
         // New products and price changes still come in.
         helper.answer =
-            { _, _ -> okPage(item("d", title = "Pack d", price = 300L to "USD"), item("e", title = "Pack e"), item("f", title = "Pack f")) }
+            { _, _ -> okPage(item("d", title = "Pack d", price = 450L to "USD"), item("e", title = "Pack e"), item("f", title = "Pack f")) }
         assertNull(run().failed)
-        assertEquals(Money(300, "USD"), db.repo.productFor(source.id, "d")?.price)
+        assertEquals(Money(450, "USD"), db.repo.productFor(source.id, "d")?.price)
         assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "f")?.state)
     }
 

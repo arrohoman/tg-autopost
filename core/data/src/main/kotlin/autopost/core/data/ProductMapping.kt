@@ -43,7 +43,7 @@ internal fun ProductRow.toProduct() = CatalogProduct(
     in_stock == 1L,
     content_hash,
     offer_hash,
-    CheckCounters(restock_streak.toInt(), failed_loads.toInt(), not_found_loads.toInt()),
+    CheckCounters(failed_loads.toInt(), not_found_loads.toInt()),
     Money.orNull(pending_price_minor, pending_currency),
     Instant.ofEpochMilli(created_at_ms),
     last_checked_ms?.let(Instant::ofEpochMilli),

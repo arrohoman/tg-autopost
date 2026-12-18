@@ -108,7 +108,7 @@ class ProductRepository(private val db: AutopostDatabase, private val clock: Clo
         val now = clock.instant().toEpochMilli()
         val moved = ProductTransitions.next(row.track, result)
         val c = moved.counters
-        q.updateTrack(moved.state.name, c.restockStreak.toLong(), c.failedLoads.toLong(), c.notFoundLoads.toLong(), now, productId)
+        q.updateTrack(moved.state.name, c.failedLoads.toLong(), c.notFoundLoads.toLong(), now, productId)
         if (moved.state !=
             row.state
         ) {
@@ -148,7 +148,7 @@ class ProductRepository(private val db: AutopostDatabase, private val clock: Clo
 
     private class PriceOutcome(val confirmed: Money?, val changed: Boolean, val held: Boolean)
 
-    /** A missing price keeps the old one. A big rise waits for a person. Anything else is just the new price. */
+    /** A missing price keeps the old one. A change of 30% or more waits for a person. Anything else is just the new price. */
     private fun updatePrice(row: CatalogProduct, seen: Money?, now: Long): PriceOutcome {
         val confirmed = row.price
         val pending = row.pendingPrice
@@ -208,7 +208,7 @@ class ProductRepository(private val db: AutopostDatabase, private val clock: Clo
             val row = q.productById(productId).executeAsOneOrNull()?.toProduct()
             if (row == null || row.state == ProductState.ARCHIVED) return@transactionWithResult false
             val moved = ProductTransitions.archive()
-            q.updateTrack(moved.state.name, 0, 0, 0, clock.instant().toEpochMilli(), productId)
+            q.updateTrack(moved.state.name, 0, 0, clock.instant().toEpochMilli(), productId)
             record(productId, kind, row.snapshot().copy(state = moved.state), detail)
             audit.append(actor, "product.archived", "product:$productId", detail)
             true
@@ -220,7 +220,7 @@ class ProductRepository(private val db: AutopostDatabase, private val clock: Clo
             val row = q.productById(productId).executeAsOneOrNull()?.toProduct()
             if (row == null || row.state != ProductState.ARCHIVED) return@transactionWithResult false
             val moved = ProductTransitions.unarchive(row.track)
-            q.updateTrack(moved.state.name, 0, 0, 0, clock.instant().toEpochMilli(), productId)
+            q.updateTrack(moved.state.name, 0, 0, clock.instant().toEpochMilli(), productId)
             record(productId, HistoryKind.UNARCHIVED, row.snapshot().copy(state = moved.state))
             audit.append(actor, "product.unarchived", "product:$productId")
             true

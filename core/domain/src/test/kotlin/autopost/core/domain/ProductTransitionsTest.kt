@@ -1,5 +1,6 @@
 package autopost.core.domain
 
+import autopost.core.domain.kit.tableProblems
 import java.util.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -39,8 +40,8 @@ class ProductTransitionsTest {
     fun `ACTIVE to ARCHIVED by a person`(): Unit = assertEquals(ProductState.ARCHIVED, ProductTransitions.archive().state)
 
     @Test
-    fun `SOLD_OUT to ACTIVE after 2 in-stock loads`(): Unit =
-        assertEquals(ProductState.ACTIVE, run(track(ProductState.SOLD_OUT), inStock, inStock).state)
+    fun `SOLD_OUT to ACTIVE as soon as a load shows it in stock`(): Unit =
+        assertEquals(ProductState.ACTIVE, run(track(ProductState.SOLD_OUT), inStock).state)
 
     @Test
     fun `SOLD_OUT to UNKNOWN after 3 failed loads`(): Unit =
@@ -63,10 +64,9 @@ class ProductTransitionsTest {
         assertEquals(ProductState.DELISTED, run(track(ProductState.UNKNOWN), gone, gone, gone).state)
 
     @Test
-    fun `DELISTED to SOLD_OUT when it loads again, and ACTIVE only after one more in-stock load`() {
-        val back = run(track(ProductState.DELISTED), inStock)
-        assertEquals(ProductState.SOLD_OUT, back.state)
-        assertEquals(ProductState.ACTIVE, run(back, inStock).state)
+    fun `DELISTED to ACTIVE or SOLD_OUT when it is listed again`() {
+        assertEquals(ProductState.ACTIVE, run(track(ProductState.DELISTED), inStock).state)
+        assertEquals(ProductState.SOLD_OUT, run(track(ProductState.DELISTED), outOfStock).state)
     }
 
     @Test
@@ -75,8 +75,8 @@ class ProductTransitionsTest {
 
     @Test
     fun `every allowed transition is covered above and nothing else is allowed`() {
-        assertEquals(15, ProductTransitions.allowed.size)
-        assertFalse((ProductState.DELISTED to ProductState.ACTIVE) in ProductTransitions.allowed)
+        assertEquals(16, ProductTransitions.allowed.size)
+        assertEquals(emptyList(), ProductTransitions.machine.tableProblems())
         assertFalse((ProductState.ARCHIVED to ProductState.ACTIVE) in ProductTransitions.allowed)
         assertTrue(ProductState.entries.none { (it to it) in ProductTransitions.allowed })
     }
@@ -101,17 +101,6 @@ class ProductTransitionsTest {
     @Test
     fun `not found loads must come in a row, a good load starts the count again`(): Unit =
         assertEquals(ProductState.ACTIVE, run(track(ProductState.ACTIVE), gone, gone, inStock, gone, gone).state)
-
-    @Test
-    fun `a sold out product needs two in-stock loads in a row, out of stock starts the count again`() {
-        assertEquals(ProductState.SOLD_OUT, run(track(ProductState.SOLD_OUT), inStock).state)
-        assertEquals(ProductState.SOLD_OUT, run(track(ProductState.SOLD_OUT), inStock, outOfStock, inStock).state)
-        assertEquals(ProductState.ACTIVE, run(track(ProductState.SOLD_OUT), inStock, outOfStock, inStock, inStock).state)
-    }
-
-    @Test
-    fun `a failed load does not reset the restock count`(): Unit =
-        assertEquals(ProductState.ACTIVE, run(track(ProductState.SOLD_OUT), inStock, failed, inStock).state)
 
     @Test
     fun `checks never touch an archived product`() {

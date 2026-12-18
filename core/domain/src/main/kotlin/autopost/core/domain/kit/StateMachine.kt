@@ -46,6 +46,9 @@ class StateMachine<S : Enum<S>> private constructor(
         /** [from] may move to each of [to], for [because]. */
         fun allow(from: S, vararg to: S, because: String) = allow(from, to.toList(), because)
 
+        /** Each of [from] may move to [to], for [because]. */
+        fun allow(from: Collection<S>, to: S, because: String) = from.forEach { allow(it, listOf(to), because) }
+
         /** [from] may move to each of [to], for [because]. */
         fun allow(from: S, to: Collection<S>, because: String) {
             require(because.isNotBlank()) { "every move needs its reason" }

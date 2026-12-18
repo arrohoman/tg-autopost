@@ -34,7 +34,8 @@ class PriceRulesTest {
 
     @Test
     fun `the price-jump hold lives here`() {
-        assertTrue(PriceRules.holds(usd(1000), usd(1301)))
-        assertFalse(PriceRules.holds(usd(1000), usd(1300)))
+        assertTrue(PriceRules.holds(usd(1000), usd(1300)))
+        assertTrue(PriceRules.holds(usd(1000), usd(700)))
+        assertFalse(PriceRules.holds(usd(1000), usd(1299)))
     }
 }

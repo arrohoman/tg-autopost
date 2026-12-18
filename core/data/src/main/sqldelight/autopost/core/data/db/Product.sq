@@ -33,7 +33,6 @@ CREATE TABLE product (
     in_stock INTEGER NOT NULL CHECK (in_stock IN (0, 1)),
     content_hash TEXT NOT NULL,
     offer_hash TEXT NOT NULL,
-    restock_streak INTEGER NOT NULL DEFAULT 0,
     failed_loads INTEGER NOT NULL DEFAULT 0,
     not_found_loads INTEGER NOT NULL DEFAULT 0,
     pending_price_minor INTEGER,
@@ -170,7 +169,7 @@ updateOffer:
 UPDATE product SET price_minor = ?, currency = ?, in_stock = ?, offer_hash = ?, updated_at_ms = ? WHERE id = ?;
 
 updateTrack:
-UPDATE product SET state = ?, restock_streak = ?, failed_loads = ?, not_found_loads = ?, updated_at_ms = ? WHERE id = ?;
+UPDATE product SET state = ?, failed_loads = ?, not_found_loads = ?, updated_at_ms = ? WHERE id = ?;
 
 setPending:
 UPDATE product SET pending_price_minor = ?, pending_currency = ?, pending_since_ms = ?, updated_at_ms = ? WHERE id = ?;

@@ -1,10 +1,12 @@
 package autopost.core.domain
 
+import autopost.core.domain.kit.StateMachine
+
 /**
  * Where a product stands (PLAN.md Sprint 5). Only [ProductTransitions] moves a product between states.
  *
  * - [ACTIVE]: last loads showed it in stock.
- * - [SOLD_OUT]: out of stock. Happens at once; coming back takes [ProductChecks.RESTOCK_CHECKS] in-stock loads.
+ * - [SOLD_OUT]: out of stock. Happens at once, and it is ACTIVE again as soon as a load shows it in stock.
  * - [UNKNOWN]: [ProductChecks.FAILED_LOADS_FOR_UNKNOWN] loads in a row failed, so nobody can say. Never "gone".
  * - [DELISTED]: [ProductChecks.NOT_FOUND_FOR_DELISTED] loads in a row said the product is not there.
  * - [ARCHIVED]: a person put it away (or deleted its channel post). Checks ignore it.
@@ -54,49 +56,60 @@ sealed interface CheckResult {
     data object NotFound : CheckResult
 }
 
-/** The counters behind the state. All three count loads in a row. */
-data class CheckCounters(val restockStreak: Int = 0, val failedLoads: Int = 0, val notFoundLoads: Int = 0)
+/** The counters behind the state. Both count loads in a row. */
+data class CheckCounters(val failedLoads: Int = 0, val notFoundLoads: Int = 0)
 
 data class ProductTrack(val state: ProductState, val counters: CheckCounters = CheckCounters())
 
 object ProductChecks {
-    const val RESTOCK_CHECKS = 2
     const val FAILED_LOADS_FOR_UNKNOWN = 3
     const val NOT_FOUND_FOR_DELISTED = 3
 }
 
-/** The product state machine (CLAUDE.md: a table, a test per row). */
+/** The product state machine (CLAUDE.md: a table, a test per row), on the shared kit. */
 object ProductTransitions {
-    val allowed: Set<Pair<ProductState, ProductState>> = setOf(
-        ProductState.ACTIVE to ProductState.SOLD_OUT,
-        ProductState.ACTIVE to ProductState.UNKNOWN,
-        ProductState.ACTIVE to ProductState.DELISTED,
-        ProductState.ACTIVE to ProductState.ARCHIVED,
-        ProductState.SOLD_OUT to ProductState.ACTIVE,
-        ProductState.SOLD_OUT to ProductState.UNKNOWN,
-        ProductState.SOLD_OUT to ProductState.DELISTED,
-        ProductState.SOLD_OUT to ProductState.ARCHIVED,
-        ProductState.UNKNOWN to ProductState.ACTIVE,
-        ProductState.UNKNOWN to ProductState.SOLD_OUT,
-        ProductState.UNKNOWN to ProductState.DELISTED,
-        ProductState.UNKNOWN to ProductState.ARCHIVED,
-        // A delisted product that loads again is back, but needs one more in-stock load before it is ACTIVE.
-        ProductState.DELISTED to ProductState.SOLD_OUT,
-        ProductState.DELISTED to ProductState.ARCHIVED,
-        // A person brings an archived product back; the next check decides what it is.
-        ProductState.ARCHIVED to ProductState.UNKNOWN,
-    )
+    val machine: StateMachine<ProductState> = StateMachine.table(ProductState.entries) {
+        allow(ProductState.ACTIVE, ProductState.SOLD_OUT, because = "a load shows it out of stock")
+        allow(ProductState.SOLD_OUT, ProductState.ACTIVE, because = "a load shows it in stock again")
+        allow(ProductState.UNKNOWN, ProductState.ACTIVE, because = "a load shows it in stock")
+        allow(ProductState.UNKNOWN, ProductState.SOLD_OUT, because = "a load shows it out of stock")
+        allow(
+            ProductState.ACTIVE,
+            ProductState.UNKNOWN,
+            because = "${ProductChecks.FAILED_LOADS_FOR_UNKNOWN} loads in a row failed, so nobody can say",
+        )
+        allow(
+            ProductState.SOLD_OUT,
+            ProductState.UNKNOWN,
+            because = "${ProductChecks.FAILED_LOADS_FOR_UNKNOWN} loads in a row failed, so nobody can say",
+        )
+        allow(
+            listOf(ProductState.ACTIVE, ProductState.SOLD_OUT, ProductState.UNKNOWN),
+            ProductState.DELISTED,
+            because = "${ProductChecks.NOT_FOUND_FOR_DELISTED} loads in a row did not find it (a failed load never counts)",
+        )
+        allow(ProductState.DELISTED, ProductState.ACTIVE, because = "it is listed again and in stock")
+        allow(ProductState.DELISTED, ProductState.SOLD_OUT, because = "it is listed again, out of stock")
+        allow(
+            listOf(ProductState.ACTIVE, ProductState.SOLD_OUT, ProductState.UNKNOWN, ProductState.DELISTED),
+            ProductState.ARCHIVED,
+            because = "a person archived it, or deleted its channel post",
+        )
+        allow(ProductState.ARCHIVED, ProductState.UNKNOWN, because = "a person brought it back; the next check decides")
+    }
+
+    val allowed: Set<Pair<ProductState, ProductState>> = machine.transitions.map { it.from to it.to }.toSet()
 
     /** What one check does to a product. An archived product is never touched by a check. */
     fun next(track: ProductTrack, result: CheckResult): ProductTrack {
         if (track.state == ProductState.ARCHIVED) return track
         val c = track.counters
         val moved = when (result) {
-            is CheckResult.Loaded -> loaded(track, result.listing.inStock)
+            is CheckResult.Loaded -> loaded(result.listing.inStock)
             is CheckResult.LoadFailed -> failed(track, c)
             CheckResult.NotFound -> notFound(track, c)
         }
-        check(moved.state == track.state || (track.state to moved.state) in allowed) { "${track.state} to ${moved.state} is not allowed" }
+        check(machine.canMoveOrStay(track.state, moved.state)) { "${track.state} to ${moved.state} is not allowed" }
         return moved
     }
 
@@ -106,18 +119,8 @@ object ProductTransitions {
     fun unarchive(track: ProductTrack): ProductTrack =
         if (track.state == ProductState.ARCHIVED) ProductTrack(ProductState.UNKNOWN) else track
 
-    private fun loaded(track: ProductTrack, inStock: Boolean): ProductTrack {
-        val streak = track.counters.restockStreak + 1
-        return when {
-            !inStock -> ProductTrack(ProductState.SOLD_OUT)
-            track.state == ProductState.ACTIVE -> ProductTrack(ProductState.ACTIVE)
-            // A product that was unknown and now shows in stock is fine again.
-            track.state == ProductState.UNKNOWN -> ProductTrack(ProductState.ACTIVE)
-            track.state == ProductState.DELISTED -> ProductTrack(ProductState.SOLD_OUT, CheckCounters(restockStreak = 1))
-            streak >= ProductChecks.RESTOCK_CHECKS -> ProductTrack(ProductState.ACTIVE)
-            else -> ProductTrack(ProductState.SOLD_OUT, CheckCounters(restockStreak = streak))
-        }
-    }
+    /** A good load says what it is: in stock is ACTIVE and out of stock is SOLD_OUT, whatever it was before. */
+    private fun loaded(inStock: Boolean): ProductTrack = ProductTrack(if (inStock) ProductState.ACTIVE else ProductState.SOLD_OUT)
 
     private fun failed(track: ProductTrack, c: CheckCounters): ProductTrack {
         val failedLoads = c.failedLoads + 1
@@ -126,7 +129,7 @@ object ProductTransitions {
                 (track.state == ProductState.ACTIVE || track.state == ProductState.SOLD_OUT) -> ProductState.UNKNOWN
             else -> track.state
         }
-        // Nothing was learned about the product, so the other two counters stay as they were.
+        // Nothing was learned about the product, so the not-found count stays as it was.
         return ProductTrack(state, c.copy(failedLoads = failedLoads))
     }
 
