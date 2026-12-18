@@ -45,8 +45,8 @@ class MigrationTest {
         db.use {
             val report = checkNotNull(it.migration)
             assertEquals(1L, report.from)
-            assertEquals(4L, report.to)
-            assertEquals(4L, EncryptedDatabase.userVersion(it.driver))
+            assertEquals(5L, report.to)
+            assertEquals(5L, EncryptedDatabase.userVersion(it.driver))
             assertEquals(listOf("v1.row"), AuditLog(it.database, clock).recent().map { e -> e.action })
             assertEquals("5", it.database.settingsQueries.get("join.daily_limit").executeAsOne())
             assertFalse(PinLock(it.database, clock, AuditLog(it.database, clock), iterations = 1_000).isPinSet())
@@ -85,7 +85,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(2L, report.from)
-            assertEquals(4L, report.to)
+            assertEquals(5L, report.to)
             assertEquals("autopost-v2-20261218T100000Z.db", report.backup.fileName.toString())
             assertEquals(listOf("Old account"), db.database.accountQueries.selectActive().executeAsList().map { it.label })
             assertEquals(
@@ -101,6 +101,31 @@ class MigrationTest {
     }
 
     @Test
+    fun `v4 to v5 adds the product tables, keeps accounts and communities and leaves a v4 backup`() {
+        val f = files(dir)
+        val key = newKey()
+        makeOld(f, key, version = 4)
+        EncryptedDatabase.connect(f.database, key).also {
+            it.execute(
+                null,
+                "INSERT INTO account (label, session_folder, created_at_ms, updated_at_ms) " +
+                    "VALUES ('Old account', 'telegram/account-1', 1, 1)",
+                0,
+            )
+            it.close()
+        }
+        openOk(f, key, clock).use { db ->
+            val report = checkNotNull(db.migration)
+            assertEquals(4L, report.from)
+            assertEquals(5L, report.to)
+            assertEquals("autopost-v4-20261218T100000Z.db", report.backup.fileName.toString())
+            assertEquals(listOf("Old account"), db.database.accountQueries.selectActive().executeAsList().map { it.label })
+            assertEquals(emptyList(), db.database.productQueries.allSources().executeAsList())
+            assertEquals(emptyList(), db.database.productQueries.allProducts().executeAsList())
+        }
+    }
+
+    @Test
     fun `a migrated database has exactly the schema of a new one`() {
         val key = newKey()
         val migrated = files(dir.resolve("m"))
@@ -109,6 +134,8 @@ class MigrationTest {
         makeOld(migratedFromV2, key, version = 2)
         val migratedFromV3 = files(dir.resolve("m3"))
         makeOld(migratedFromV3, key, version = 3)
+        val migratedFromV4 = files(dir.resolve("m4"))
+        makeOld(migratedFromV4, key, version = 4)
         val fresh = files(dir.resolve("f"))
 
         fun schemaOf(f: DatabaseFiles): List<String> = openOk(f, key, clock).use { db ->
@@ -120,5 +147,6 @@ class MigrationTest {
         assertEquals(expected, schemaOf(migrated))
         assertEquals(expected, schemaOf(migratedFromV2))
         assertEquals(expected, schemaOf(migratedFromV3))
+        assertEquals(expected, schemaOf(migratedFromV4))
     }
 }

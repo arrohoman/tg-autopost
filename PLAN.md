@@ -152,6 +152,24 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
 - **Modules:** `helper-python`, `pipeline`, `core/data`.
 - **Acceptance:** a price change adds a history row and never re-opens approval; a failed load never marks a product delisted; checks touch only listed sources.
 - **Tests:** product state machine tests; helper protocol tests (timeout, crash, restart); pytest for parsers with saved pages; hash tests.
+- **Built (2026-12-18, on Sonnet 5.5). Not ticked yet: it waits for the Opus 5.5 review against the guardrails.** The boxes below are ticked by that review, not by the build.
+  - [ ] Embeddable Python with pinned libraries: `helper-python/scripts/build_embedded.py` builds Python 3.12.10 (SHA-256 checked) with requests, beautifulsoup4, lxml and feedparser installed from `requirements.txt` with `--require-hashes`, and checks that it answers `ping`; run in Windows CI
+  - [ ] JSON-lines protocol: job id, time limit (the Kotlin side kills a helper that runs over and starts a new one), restart after a crash, up to four jobs at once; the helper gets a clean environment (no Telegram secret, no key, no proxy setting)
+  - [ ] Intake from websites and feeds: only listed sources are fetched (the helper checks every redirect hop too; Quora, Reddit, Facebook, X and Instagram are refused even if listed); requests with ETag and Last-Modified; Beautiful Soup + lxml with a page profile, then schema.org data, then meta tags; feedparser for feeds; honest user agent, no proxies
+  - [ ] Intake from the owner's channel: product posts in the agreed format (below), edits tracked as checks, deletions archive the product, repeats skipped; the Telegram reader only reads (`getChat`, `getChatHistory`, `getMessages`) and a flood wait stops the read
+  - [ ] Product, product history and channel-message tables (schema v5, `migrations/4.sqm`); history is append-only (database triggers); content hash and offer hash (SHA-256, known answers checked against Python)
+  - [ ] Product states Active, Sold out (at once), Restocked after 2 in-stock loads, Unknown after 3 failed loads, Delisted after 3 loads not found, Archived, as a table with a test per row
+  - [ ] Checks every 2 hours, each source at its own spot in the window, at most 4 sites at once, one request every 2 seconds per site, no catch-up burst after a sleep
+  - [ ] 30% price-jump hold that waits for one confirmation by a person; 24-hour failed-check alert hook (once a day per product)
+  - [ ] Acceptance: a price change adds a history row and never touches the content hash (so never re-opens approval); a failed load never marks a product delisted (property test over random check histories, and through the database); checks touch only listed sources
+  - [ ] Tests: 48 domain (state table, hashes, price jump, schedule, source policy), 26 repository, 60 pipeline (helper process with timeout, crash and restart; loader and checker; runner in virtual time; channel parser and intake; real Python helper), 9 Telegram reader, 59 pytest
+  - Decisions for the owner:
+    - **The channel post format is my proposal** (PLAN.md did not give one): `#product` on the first line, then Title, Price (with currency), and optionally Type, Stock, Link, Description. Say if the owner's channel already uses another format.
+    - A price rise of more than 30% (or a new currency) is held until a person confirms it; a held product keeps its last confirmed price and the planner must skip it (Sprint 10). A page that goes back to the old price clears the hold by itself. Who may confirm is a role check in Sprint 8; until then the caller passes who did it and the audit log records it.
+    - A page that loads but reads as empty counts as a failed load, so a layout change on a site can never delist its whole catalog.
+    - A deleted channel post archives its product (a person did that, and it can be brought back), with its own history row.
+    - An answer of "not modified" is applied as "nothing changed since last time", so it keeps a held price held and counts as a good load.
+  - Not done: no screen yet (the Sources and Products screens come with Sprint 8's approval queue); nothing starts the 2-hour loop inside the app yet (`CheckRunner.runForever` is built and tested, wiring it into `app-desktop` belongs with those screens); the MSI does not ship the Python runtime yet (the build script exists and runs in CI; packaging is Sprint 15).
 
 ### Sprint 6: Templates and images
 - **Goal:** each product gets its image per template and language.

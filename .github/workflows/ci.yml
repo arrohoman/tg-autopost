@@ -29,12 +29,19 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
+      # The pipeline tests also run against the real Python helper, so it and its pinned libraries must be installed.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ./helper-python
       # `build` runs compile, tests, detekt, detektMain and ktlintCheck. Any lint finding fails the job.
       - name: Gradle build
         shell: bash
         run: |
           set -o pipefail
           ./gradlew build --console=plain 2>&1 | tee build.log
+          # Fail if the real-helper tests were skipped for want of Python.
+          grep -q 'skipped="0"' pipeline/build/test-results/test/TEST-autopost.pipeline.RealHelperTest.xml
       - name: Annotate failure
         if: failure()
         run: python3 .github/scripts/annotate_failure.py build.log
@@ -74,14 +81,23 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ./helper-python
       - name: Gradle build
         shell: bash
         run: |
           set -o pipefail
           ./gradlew build --console=plain 2>&1 | tee build.log
+          # Fail if the real-helper tests were skipped for want of Python.
+          grep -q 'skipped="0"' pipeline/build/test-results/test/TEST-autopost.pipeline.RealHelperTest.xml
       - name: Annotate failure
         if: failure()
         run: python .github/scripts/annotate_failure.py build.log
+      # The embeddable Python with the pinned libraries (every download checked by SHA-256) must build and answer ping.
+      - name: Embedded Python helper runtime
+        run: python helper-python/scripts/build_embedded.py
       # The real pinned tdjson.dll (checked by SHA-256) must load, refuse early requests as expected, and close cleanly.
       - name: Real TDLib tests
         shell: bash

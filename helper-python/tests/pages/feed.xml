@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:g="http://base.google.com/ns/1.0" xmlns:media="http://search.yahoo.com/mrss/">
+<channel><title>Shop feed</title><link>https://shop.example/</link><description>d</description>
+<item><guid>sku-1</guid><title>Gift Card 10</title><link>/gc-10</link>
+ <description>&lt;p&gt;Ten euro card&lt;/p&gt;</description><g:price>10.00 EUR</g:price><media:content url="/img/gc10.png"/></item>
+<item><guid>sku-2</guid><title>Top up 500 coins</title><link>/coins</link>
+ <description>Sold out for now. Price 3.50 USD</description></item>
+<item><guid>sku-3</guid><title>Mystery item</title><link>/m</link><description>No price here, 500 units</description></item>
+</channel></rss>

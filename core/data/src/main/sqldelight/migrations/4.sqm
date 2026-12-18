@@ -1,0 +1,85 @@
+-- v4 -> v5: product sources, products, product history and tracked channel messages.
+CREATE TABLE product_source (
+    id INTEGER NOT NULL PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('CHANNEL', 'WEBSITE', 'FEED')),
+    location TEXT NOT NULL,
+    host TEXT,
+    product_type TEXT NOT NULL CHECK (product_type IN ('GAME_COINS', 'GIFT_CARDS', 'SUBSCRIPTIONS')),
+    profile TEXT NOT NULL DEFAULT '',
+    account_id INTEGER REFERENCES account(id),
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    etag TEXT,
+    last_modified TEXT,
+    created_at_ms INTEGER NOT NULL,
+    last_run_ms INTEGER,
+    UNIQUE (kind, location)
+);
+
+CREATE TABLE product (
+    id INTEGER NOT NULL PRIMARY KEY,
+    source_id INTEGER NOT NULL REFERENCES product_source(id),
+    external_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    image_url TEXT NOT NULL,
+    link TEXT NOT NULL,
+    product_type TEXT NOT NULL CHECK (product_type IN ('GAME_COINS', 'GIFT_CARDS', 'SUBSCRIPTIONS')),
+    state TEXT NOT NULL CHECK (state IN ('ACTIVE', 'SOLD_OUT', 'UNKNOWN', 'DELISTED', 'ARCHIVED')),
+    price_minor INTEGER,
+    currency TEXT,
+    in_stock INTEGER NOT NULL CHECK (in_stock IN (0, 1)),
+    content_hash TEXT NOT NULL,
+    offer_hash TEXT NOT NULL,
+    restock_streak INTEGER NOT NULL DEFAULT 0,
+    failed_loads INTEGER NOT NULL DEFAULT 0,
+    not_found_loads INTEGER NOT NULL DEFAULT 0,
+    pending_price_minor INTEGER,
+    pending_currency TEXT,
+    pending_since_ms INTEGER,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    last_checked_ms INTEGER,
+    last_ok_ms INTEGER,
+    last_alert_ms INTEGER,
+    UNIQUE (source_id, external_id)
+);
+
+CREATE INDEX product_content_hash ON product(content_hash);
+
+CREATE TABLE product_history (
+    id INTEGER NOT NULL PRIMARY KEY,
+    product_id INTEGER NOT NULL REFERENCES product(id),
+    at_ms INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN (
+        'CREATED', 'PRICE_CHANGED', 'PRICE_HELD', 'PRICE_CONFIRMED', 'PRICE_RELEASED',
+        'STOCK_CHANGED', 'CONTENT_CHANGED', 'STATE_CHANGED', 'ARCHIVED', 'UNARCHIVED', 'CHANNEL_POST_DELETED'
+    )),
+    price_minor INTEGER,
+    currency TEXT,
+    in_stock INTEGER,
+    state TEXT,
+    content_hash TEXT,
+    offer_hash TEXT,
+    detail TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX product_history_product ON product_history(product_id, id);
+
+CREATE TRIGGER product_history_no_update BEFORE UPDATE ON product_history
+BEGIN
+    SELECT RAISE(ABORT, 'product history is append-only');
+END;
+
+CREATE TRIGGER product_history_no_delete BEFORE DELETE ON product_history
+BEGIN
+    SELECT RAISE(ABORT, 'product history is append-only');
+END;
+
+CREATE TABLE channel_message (
+    source_id INTEGER NOT NULL REFERENCES product_source(id),
+    message_id INTEGER NOT NULL,
+    product_id INTEGER REFERENCES product(id),
+    text_hash TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
+    PRIMARY KEY (source_id, message_id)
+);

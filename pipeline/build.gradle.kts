@@ -3,4 +3,8 @@ dependencies {
     implementation(project(":core:domain"))
     implementation(project(":core:data"))
     implementation(libs.kotlinx.coroutines.core)
+    api(libs.kotlinx.serialization.json)
+
+    testImplementation(project(":testing"))
+    testImplementation(libs.kotlinx.coroutines.test)
 }

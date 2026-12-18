@@ -1,7 +1,8 @@
 """autopost Python helper.
 
-Sprint 0 skeleton. The JSON-lines protocol, product intake and image rendering arrive in
-Sprints 5 and 6. The helper never sees any Telegram secret (CLAUDE.md guardrail 11).
+Product intake and checks (Sprint 5); image rendering (Sprint 6) and language detection (Sprint 7) come later.
+Talks to the Kotlin app over JSON lines on stdin/stdout, never opens a network port, and never sees any Telegram
+secret (CLAUDE.md guardrail 11).
 """
 
-__version__ = "0.0.1"
+__version__ = "0.1.0"

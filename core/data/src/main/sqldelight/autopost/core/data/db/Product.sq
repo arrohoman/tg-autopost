@@ -1,0 +1,185 @@
+-- Product sources, products, their append-only history and tracked channel messages (Sprint 5).
+CREATE TABLE product_source (
+    id INTEGER NOT NULL PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('CHANNEL', 'WEBSITE', 'FEED')),
+    location TEXT NOT NULL,
+    host TEXT,
+    product_type TEXT NOT NULL CHECK (product_type IN ('GAME_COINS', 'GIFT_CARDS', 'SUBSCRIPTIONS')),
+    profile TEXT NOT NULL DEFAULT '',
+    account_id INTEGER REFERENCES account(id),
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    etag TEXT,
+    last_modified TEXT,
+    created_at_ms INTEGER NOT NULL,
+    last_run_ms INTEGER,
+    UNIQUE (kind, location)
+);
+
+CREATE TABLE product (
+    id INTEGER NOT NULL PRIMARY KEY,
+    source_id INTEGER NOT NULL REFERENCES product_source(id),
+    external_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL,
+    image_url TEXT NOT NULL,
+    link TEXT NOT NULL,
+    product_type TEXT NOT NULL CHECK (product_type IN ('GAME_COINS', 'GIFT_CARDS', 'SUBSCRIPTIONS')),
+    state TEXT NOT NULL CHECK (state IN ('ACTIVE', 'SOLD_OUT', 'UNKNOWN', 'DELISTED', 'ARCHIVED')),
+    price_minor INTEGER,
+    currency TEXT,
+    in_stock INTEGER NOT NULL CHECK (in_stock IN (0, 1)),
+    content_hash TEXT NOT NULL,
+    offer_hash TEXT NOT NULL,
+    restock_streak INTEGER NOT NULL DEFAULT 0,
+    failed_loads INTEGER NOT NULL DEFAULT 0,
+    not_found_loads INTEGER NOT NULL DEFAULT 0,
+    pending_price_minor INTEGER,
+    pending_currency TEXT,
+    pending_since_ms INTEGER,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    last_checked_ms INTEGER,
+    last_ok_ms INTEGER,
+    last_alert_ms INTEGER,
+    UNIQUE (source_id, external_id)
+);
+
+CREATE INDEX product_content_hash ON product(content_hash);
+
+CREATE TABLE product_history (
+    id INTEGER NOT NULL PRIMARY KEY,
+    product_id INTEGER NOT NULL REFERENCES product(id),
+    at_ms INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN (
+        'CREATED', 'PRICE_CHANGED', 'PRICE_HELD', 'PRICE_CONFIRMED', 'PRICE_RELEASED',
+        'STOCK_CHANGED', 'CONTENT_CHANGED', 'STATE_CHANGED', 'ARCHIVED', 'UNARCHIVED', 'CHANNEL_POST_DELETED'
+    )),
+    price_minor INTEGER,
+    currency TEXT,
+    in_stock INTEGER,
+    state TEXT,
+    content_hash TEXT,
+    offer_hash TEXT,
+    detail TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX product_history_product ON product_history(product_id, id);
+
+CREATE TRIGGER product_history_no_update BEFORE UPDATE ON product_history
+BEGIN
+    SELECT RAISE(ABORT, 'product history is append-only');
+END;
+
+CREATE TRIGGER product_history_no_delete BEFORE DELETE ON product_history
+BEGIN
+    SELECT RAISE(ABORT, 'product history is append-only');
+END;
+
+CREATE TABLE channel_message (
+    source_id INTEGER NOT NULL REFERENCES product_source(id),
+    message_id INTEGER NOT NULL,
+    product_id INTEGER REFERENCES product(id),
+    text_hash TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
+    PRIMARY KEY (source_id, message_id)
+);
+
+lastInsertedId:
+SELECT last_insert_rowid();
+
+insertSource:
+INSERT INTO product_source (kind, location, host, product_type, profile, account_id, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?);
+
+sourceById:
+SELECT * FROM product_source WHERE id = ?;
+
+sourceByKey:
+SELECT * FROM product_source WHERE kind = ? AND location = ?;
+
+allSources:
+SELECT * FROM product_source ORDER BY id;
+
+enabledSources:
+SELECT * FROM product_source WHERE enabled = 1 ORDER BY id;
+
+setSourceEnabled:
+UPDATE product_source SET enabled = ? WHERE id = ?;
+
+setSourceValidators:
+UPDATE product_source SET etag = ?, last_modified = ?, last_run_ms = ? WHERE id = ?;
+
+touchSourceRun:
+UPDATE product_source SET last_run_ms = ? WHERE id = ?;
+
+insertProduct:
+INSERT INTO product (
+    source_id, external_id, title, description, image_url, link, product_type, state, price_minor, currency, in_stock,
+    content_hash, offer_hash, created_at_ms, updated_at_ms, last_checked_ms, last_ok_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+productById:
+SELECT * FROM product WHERE id = ?;
+
+productsBySource:
+SELECT * FROM product WHERE source_id = ? ORDER BY id;
+
+productBySourceExternal:
+SELECT * FROM product WHERE source_id = ? AND external_id = ?;
+
+allProducts:
+SELECT * FROM product ORDER BY id;
+
+otherWithContentHash:
+SELECT id FROM product WHERE content_hash = ? AND id <> ? AND state <> 'ARCHIVED' ORDER BY id LIMIT 1;
+
+updateContent:
+UPDATE product SET title = ?, description = ?, image_url = ?, content_hash = ?, updated_at_ms = ? WHERE id = ?;
+
+updateLink:
+UPDATE product SET link = ?, updated_at_ms = ? WHERE id = ?;
+
+updateOffer:
+UPDATE product SET price_minor = ?, currency = ?, in_stock = ?, offer_hash = ?, updated_at_ms = ? WHERE id = ?;
+
+updateTrack:
+UPDATE product SET state = ?, restock_streak = ?, failed_loads = ?, not_found_loads = ?, updated_at_ms = ? WHERE id = ?;
+
+setPending:
+UPDATE product SET pending_price_minor = ?, pending_currency = ?, pending_since_ms = ?, updated_at_ms = ? WHERE id = ?;
+
+clearPending:
+UPDATE product SET pending_price_minor = NULL, pending_currency = NULL, pending_since_ms = NULL, updated_at_ms = ? WHERE id = ?;
+
+markChecked:
+UPDATE product SET last_checked_ms = ? WHERE id = ?;
+
+markGoodLoad:
+UPDATE product SET last_checked_ms = ?, last_ok_ms = ? WHERE id = ?;
+
+markAlerted:
+UPDATE product SET last_alert_ms = ? WHERE id = ?;
+
+insertHistory:
+INSERT INTO product_history (product_id, at_ms, kind, price_minor, currency, in_stock, state, content_hash, offer_hash, detail)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+historyForProduct:
+SELECT * FROM product_history WHERE product_id = ? ORDER BY id;
+
+insertMessage:
+INSERT INTO channel_message (source_id, message_id, product_id, text_hash) VALUES (?, ?, ?, ?);
+
+messageById:
+SELECT * FROM channel_message WHERE source_id = ? AND message_id = ?;
+
+lastMessageId:
+SELECT MAX(message_id) FROM channel_message WHERE source_id = ?;
+
+liveMessages:
+SELECT * FROM channel_message WHERE source_id = ? AND deleted = 0 ORDER BY message_id;
+
+setMessageHash:
+UPDATE channel_message SET text_hash = ?, product_id = ? WHERE source_id = ? AND message_id = ?;
+
+markMessageDeleted:
+UPDATE channel_message SET deleted = 1 WHERE source_id = ? AND message_id = ?;

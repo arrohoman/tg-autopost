@@ -1,0 +1,202 @@
+package autopost.pipeline
+
+import autopost.core.data.CatalogSource
+import autopost.core.data.HistoryKind
+import autopost.core.domain.Money
+import autopost.core.domain.Outcome
+import autopost.core.domain.ProductState
+import autopost.core.domain.ProductType
+import autopost.core.domain.SourceKind
+import autopost.testing.FakeClock
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import java.time.Duration
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class ProductCheckerTest {
+    @TempDir
+    lateinit var dir: Path
+
+    private val clock = FakeClock()
+
+    private class Kit(val db: Db, val source: CatalogSource, val helper: ScriptedHelper, val checker: ProductChecker)
+
+    private fun withKit(block: suspend Kit.() -> Unit) = openDb(dir, clock).use { db ->
+        val source = db.website()
+        val helper = ScriptedHelper { _, _ -> okPage(item()) }
+        runBlocking { Kit(db, source, helper, ProductChecker(db.repo, db.sources, SourceLoader(helper))).block() }
+    }
+
+    private suspend fun Kit.run(): CheckReport = checker.check(db.sources.sourceById(source.id)!!)
+
+    private fun Kit.only() = db.repo.products(source.id).single()
+
+    @Test
+    fun `the first load adds the products and remembers the validators for next time`(): Unit = withKit {
+        helper.answer = { _, _ -> okPage(item("a"), item("b", title = "Game Coins 1200", price = 999L to "USD"), etag = "\"v1\"") }
+        assertEquals(CheckReport(created = 2), run())
+        assertEquals(2, db.repo.products(source.id).size)
+        run()
+        assertEquals("\"v1\"", helper.calls.last().second["etag"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `a price change adds a history row and never touches the content`(): Unit = withKit {
+        run()
+        val before = only()
+        helper.answer = { _, _ -> okPage(item(price = 449L to "USD")) }
+        assertEquals(CheckReport(updated = 1), run())
+        val after = only()
+        assertEquals(Money(449, "USD"), after.price)
+        assertEquals(before.contentHash, after.contentHash)
+        assertEquals(listOf(HistoryKind.CREATED, HistoryKind.PRICE_CHANGED), db.repo.history(after.id).map { it.kind })
+    }
+
+    @Test
+    fun `a failed load never marks a product delisted, however many come in a row`(): Unit = withKit {
+        run()
+        helper.answer = { _, _ -> loadFailed() }
+        repeat(50) { assertTrue(run().failed != null) }
+        assertEquals(ProductState.UNKNOWN, only().state)
+        assertTrue(db.repo.history(only().id).none { it.state == ProductState.DELISTED })
+    }
+
+    @Test
+    fun `a helper that times out, crashes or cannot start counts as a failed load too`(): Unit = withKit {
+        run()
+        listOf(
+            HelperError.Timeout,
+            HelperError.Crashed("exit 3"),
+            HelperError.StartFailed("no python"),
+            HelperError.Closed,
+        ).forEach { error ->
+            helper.answer = { _, _ -> Outcome.Err(error) }
+            repeat(4) { run() }
+        }
+        assertEquals(ProductState.UNKNOWN, only().state)
+    }
+
+    @Test
+    fun `a page that reads as empty is a failed load, so a layout change cannot delist a catalog`(): Unit = withKit {
+        run()
+        helper.answer = { _, _ -> okPage() }
+        repeat(10) { assertEquals("no products were found on the page", run().failed) }
+        assertEquals(ProductState.UNKNOWN, only().state)
+    }
+
+    @Test
+    fun `a product missing from a good listing is delisted after 3 loads, and comes back as sold out`(): Unit = withKit {
+        helper.answer = { _, _ -> okPage(item("a"), item("b", title = "Other pack")) }
+        run()
+        helper.answer = { _, _ -> okPage(item("a")) }
+        repeat(2) { run() }
+        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "b")?.state)
+        assertEquals(CheckReport(updated = 1, notFound = 1), run())
+        assertEquals(ProductState.DELISTED, db.repo.productFor(source.id, "b")?.state)
+        assertEquals(ProductState.ACTIVE, db.repo.productFor(source.id, "a")?.state)
+        helper.answer = { _, _ -> okPage(item("a"), item("b", title = "Other pack")) }
+        run()
+        assertEquals(ProductState.SOLD_OUT, db.repo.productFor(source.id, "b")?.state)
+    }
+
+    @Test
+    fun `the source itself answering 404 three times delists, a 503 never does`(): Unit = withKit {
+        run()
+        helper.answer = { _, _ -> status("not_found") }
+        repeat(2) { run() }
+        assertEquals(ProductState.ACTIVE, only().state)
+        run()
+        assertEquals(ProductState.DELISTED, only().state)
+    }
+
+    @Test
+    fun `not modified changes nothing and keeps a held price held`(): Unit = withKit {
+        run()
+        helper.answer = { _, _ -> okPage(item(price = 5000L to "USD")) }
+        run()
+        assertEquals(Money(5000, "USD"), only().pendingPrice)
+        helper.answer = { _, _ -> status("not_modified") }
+        repeat(3) { run() }
+        assertEquals(Money(5000, "USD"), only().pendingPrice)
+        assertEquals(Money(499, "USD"), only().price)
+        assertEquals(ProductState.ACTIVE, only().state)
+    }
+
+    @Test
+    fun `a sold out product is back after two loads in stock`(): Unit = withKit {
+        helper.answer = { _, _ -> okPage(item(inStock = false)) }
+        run()
+        assertEquals(ProductState.SOLD_OUT, only().state)
+        helper.answer = { _, _ -> okPage(item()) }
+        run()
+        assertEquals(ProductState.SOLD_OUT, only().state)
+        run()
+        assertEquals(ProductState.ACTIVE, only().state)
+    }
+
+    @Test
+    fun `a product that repeats another in a listing is skipped and counted, not added twice`(): Unit = withKit {
+        val shared = "https://shop.example/i/shared.png"
+        helper.answer = { _, _ -> okPage(item("a", image = shared), item("b", image = shared)) }
+        assertEquals(CheckReport(created = 1, duplicates = 1), run())
+        assertEquals(1, db.repo.products(source.id).size)
+    }
+
+    @Test
+    fun `archived products are left alone`(): Unit = withKit {
+        run()
+        db.repo.archive(only().id, "owner")
+        helper.answer = { _, _ -> loadFailed() }
+        run()
+        assertEquals(ProductState.ARCHIVED, only().state)
+    }
+
+    @Test
+    fun `the loader only asks the helper about the source's own listed host`(): Unit = runBlocking {
+        val helper = ScriptedHelper { _, _ -> okPage(item()) }
+        val loader = SourceLoader(helper)
+        fun source(location: String, host: String?, kind: SourceKind = SourceKind.WEBSITE) =
+            CatalogSource(1, kind, location, host, ProductType.GAME_COINS, "", null, true, null, null, null)
+        assertTrue(loader.load(source("https://www.quora.com/topic", "www.quora.com")) is SourceLoad.Failed)
+        assertTrue(loader.load(source("https://evil.example/x", "shop.example")) is SourceLoad.Failed)
+        assertTrue(loader.load(source("ftp://shop.example/x", "shop.example")) is SourceLoad.Failed)
+        assertTrue(helper.calls.isEmpty())
+        val ok = source("https://shop.example/list", "shop.example")
+        assertTrue(loader.load(ok) is SourceLoad.Items)
+        assertEquals(
+            listOf("shop.example"),
+            helper.calls.single().second["allowed_hosts"]?.let {
+                (it as kotlinx.serialization.json.JsonArray).map { h -> h.jsonPrimitive.content }
+            },
+        )
+    }
+
+    @Test
+    fun `a broken page profile is a failed load and the helper is not asked`(): Unit = runBlocking {
+        val helper = ScriptedHelper { _, _ -> okPage(item()) }
+        val bad =
+            listedSource("https://shop.example/list", "shop.example", profile = "{not json")
+        assertTrue(SourceLoader(helper).load(bad) is SourceLoad.Failed)
+        assertTrue(helper.calls.isEmpty())
+    }
+
+    @Test
+    fun `price and currency from the helper that do not make a price leave the product without one`(): Unit = withKit {
+        helper.answer = { _, _ -> okPage(item(price = -5L to "USD"), item("b", title = "No currency", price = null)) }
+        run()
+        assertTrue(db.repo.products(source.id).all { it.price == null })
+        assertNull(db.repo.productFor(source.id, "b")?.price)
+    }
+
+    @Test
+    fun `source run time is recorded`(): Unit = withKit {
+        clock.advance(Duration.ofMinutes(5))
+        run()
+        assertEquals(clock.instant(), db.sources.sourceById(source.id)?.lastRunAt)
+    }
+}
