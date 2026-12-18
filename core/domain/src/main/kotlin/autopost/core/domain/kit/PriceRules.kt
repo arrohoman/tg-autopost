@@ -39,15 +39,29 @@ object PriceRules {
 
     // A currency sign, a known code, or a currency word in English or a launch language, next to any digit
     // (ASCII or native: "৳৫০০", "₹५००", "۵۰۰ روپے"). Over-matching is fine here: a post text has no business with either.
-    private const val SIGN = "[$€£₹৳₨¥₩₽₺₦₱]"
-    private const val WORDS = "dollars?|euros?|pounds?|rupees?|taka|tk|rs\\.?|টাকা|রুপি|रुपये|रुपए|रु\\.?|روپے|روپیہ|ریال|درهم|دينار|جنيه"
+    private const val SIGN = "[$€£₹৳₨¥₩₽₺₦₱₫元]"
+
+    // English and the launch markets' own words (the price is always shown in US dollars, but a typed price in any currency
+    // is still a typed price): dong, yuan and kuai, ruble, shilling, rand, dirham, riyal, peso, real.
+    private const val WORDS =
+        "dollars?|dólar(?:es)?|dolar(?:es)?|euros?|pounds?|rupees?|taka|tk|rs\\.?|টাকা|রুপি|रुपये|रुपए|रु\\.?|روپے|روپیہ|" +
+            "ریال|ريال|دولار|درهم|دينار|جنيه|đồng|dong|vnd|块|塊|руб\\.?|рублей|рубля|рубль|ksh|tsh|kes|tzs|shillings?|rand|pesos?|reais"
     private val CODES = PriceText.CODES.joinToString("|")
 
     // Codes only in capitals ("TRY 3" is lira, "try 3 packs" is not); the common ones and the words in any case.
     private val CURRENCY = "(?:$SIGN|(?<![\\p{L}])(?:(?-i:$CODES)|usd|eur|gbp|inr|bdt|pkr|$WORDS)(?![\\p{L}]))"
     private const val GAP = "[ \\u00a0\\u202f]?"
     private const val DIGIT = "\\p{Nd}"
-    private val currencyNextToDigit = Regex("$CURRENCY$GAP$DIGIT|$DIGIT$GAP$CURRENCY", RegexOption.IGNORE_CASE)
+
+    // "100 nghìn đồng", "5 тыс. руб", "2 mil pesos": a size word may sit between the number and the currency.
+    private const val SIZE_WORD = "(?:nghìn|ngàn|triệu|k|mil|mille|millions?|thousands?|тыс\\.?|млн\\.?|千|万|萬|elfu|alfu)"
+    private val currencyNextToDigit = Regex(
+        "$CURRENCY$GAP$DIGIT|$DIGIT$GAP(?:$SIZE_WORD$GAP)?$CURRENCY|$RAND$GAP$DIGIT",
+        RegexOption.IGNORE_CASE,
+    )
+
+    // South African rand is written "R99" or "R 99": a capital R on its own, before the number only.
+    private const val RAND = "(?<![\\p{L}\\p{N}])(?-i:R)"
 
     /**
      * Post text never carries a typed price: prices are the `{price}` placeholder, filled at send time (CLAUDE.md

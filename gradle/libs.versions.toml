@@ -12,6 +12,7 @@ sqldelight = "2.4.1"
 sqlite-jdbc-crypt = "3.53.4.0"
 jna = "5.19.1"
 kotlinx-serialization = "1.13.0"
+anthropic-java = "3.25.0"
 
 [libraries]
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
@@ -26,6 +27,7 @@ sqldelight-sqlite-driver = { module = "app.cash.sqldelight:sqlite-driver", versi
 # SQLite JDBC driver with SQLite3MultipleCiphers (SQLCipher v4 format). Replaces org.xerial:sqlite-jdbc.
 sqlite-jdbc-crypt = { module = "io.github.willena:sqlite-jdbc", version.ref = "sqlite-jdbc-crypt" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
+anthropic-java = { module = "com.anthropic:anthropic-java", version.ref = "anthropic-java" }
 jna-platform = { module = "net.java.dev.jna:jna-platform", version.ref = "jna" }
 
 [plugins]

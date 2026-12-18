@@ -1,0 +1,46 @@
+-- v6 -> v7: post texts, glossaries and each group's language (Sprint 7).
+CREATE TABLE post_text (
+    id INTEGER NOT NULL PRIMARY KEY,
+    product_id INTEGER NOT NULL REFERENCES product(id),
+    language TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    back_translation TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('DRAFT', 'APPROVED', 'REJECTED', 'RETIRED')),
+    writer TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    decided_by TEXT,
+    decided_at_ms INTEGER,
+    UNIQUE (product_id, language, version)
+);
+
+CREATE INDEX post_text_current ON post_text(product_id, language, state);
+
+CREATE TRIGGER post_text_words_fixed BEFORE UPDATE OF product_id, language, version, text, back_translation, content_hash, writer ON post_text
+BEGIN
+    SELECT RAISE(ABORT, 'the words of a post text are never edited; save a new version instead');
+END;
+
+CREATE TRIGGER post_text_no_delete BEFORE DELETE ON post_text
+BEGIN
+    SELECT RAISE(ABORT, 'post texts are kept; retire one instead');
+END;
+
+CREATE TABLE glossary_term (
+    language TEXT NOT NULL,
+    term TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('KEEP', 'AVOID')),
+    PRIMARY KEY (language, term, kind)
+);
+
+CREATE TABLE community_language (
+    community_id INTEGER NOT NULL PRIMARY KEY REFERENCES community(id),
+    language TEXT,
+    source TEXT CHECK (source IN ('ADMIN', 'DETECTED', 'OWNER')),
+    ask_reason TEXT,
+    suggestions TEXT NOT NULL DEFAULT '',
+    totals TEXT NOT NULL DEFAULT '',
+    undetermined INTEGER NOT NULL DEFAULT 0,
+    checked_at_ms INTEGER
+);

@@ -3,6 +3,7 @@ package autopost.telegram
 import autopost.core.domain.ChannelMessage
 import autopost.core.domain.ChannelReadError
 import autopost.core.domain.ChannelReader
+import autopost.core.domain.GroupSampler
 import autopost.core.domain.Outcome
 import autopost.core.domain.SignInStep
 import kotlinx.serialization.json.JsonArray
@@ -18,7 +19,28 @@ import kotlinx.serialization.json.put
  * nothing that joins, writes or marks anything. A flood wait stops the read and is reported, never retried
  * (CLAUDE.md guardrail 3). Message words stay on this PC and go only to the product parser (guardrail 10).
  */
-class TelegramChannelReader(private val client: TdClient) : ChannelReader {
+class TelegramChannelReader(private val client: TdClient) :
+    ChannelReader,
+    GroupSampler {
+    /** Language sampling: reads only, through the account that is a member. The words go to the detector and are dropped. */
+    override suspend fun recentTexts(chatId: Long, count: Int): Outcome<List<String>, ChannelReadError> {
+        openChat(chatId)?.let { return Outcome.Err(it) }
+        val found = linkedMapOf<Long, ChannelMessage>()
+        var from = 0L
+        var pages = 0
+        while (found.size < count && pages < MAX_PAGES) {
+            val page = when (val reply = history(chatId, from)) {
+                is Outcome.Err -> return reply
+                is Outcome.Ok -> reply.value
+            }
+            if (page.isEmpty()) break
+            page.forEach { found[it.id] = it }
+            from = page.minOf { it.id }
+            pages++
+        }
+        return Outcome.Ok(found.values.sortedByDescending { it.id }.map { it.text }.filter { it.isNotBlank() }.take(count))
+    }
+
     override suspend fun newerThan(chatId: Long, afterMessageId: Long, limit: Int): Outcome<List<ChannelMessage>, ChannelReadError> {
         openChat(chatId)?.let { return Outcome.Err(it) }
         val found = mutableListOf<ChannelMessage>()

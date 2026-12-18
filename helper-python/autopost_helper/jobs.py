@@ -101,6 +101,16 @@ def renderer_info(_args: dict[str, Any]) -> dict[str, Any]:
     return {"renderer": render.renderer_id(), "text_layout": render.has_text_layout()}
 
 
+def detect_languages(args: dict[str, Any]) -> dict[str, Any]:
+    """Totals only: the texts come in with the job and are dropped when it ends (guardrail 10)."""
+    from .detect import detect_totals
+
+    texts = args.get("texts")
+    if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
+        raise JobError("bad_request", "texts must be a list of strings")
+    return detect_totals(texts)
+
+
 def default_handlers() -> dict[str, Handler]:
     return {
         "ping": ping,
@@ -110,4 +120,5 @@ def default_handlers() -> dict[str, Handler]:
         "template_info": template_info,
         "strip_metadata": strip_metadata,
         "renderer_info": renderer_info,
+        "detect_languages": detect_languages,
     }

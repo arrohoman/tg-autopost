@@ -4,13 +4,14 @@ version = "0.1.0"
 description = "autopost Python helper: talks to the Kotlin app over JSON lines on stdin/stdout, no network port."
 requires-python = ">=3.12"
 # Pinned exactly. requirements.txt carries the same pins with hashes for the embedded build.
-# lingua (Sprint 7) is added when its sprint needs it. Fonts and FriBiDi come from assets.json (scripts/fetch_assets.py).
+# Fonts and FriBiDi come from assets.json (scripts/fetch_assets.py).
 dependencies = [
     "requests==2.34.2",
     "beautifulsoup4==4.15.0",
     "lxml==6.2.1",
     "feedparser==6.0.14",
     "pillow==13.0.0",
+    "lingua-language-detector==2.2.0",
 ]
 
 [project.optional-dependencies]

@@ -18,3 +18,12 @@ interface ChannelReader {
     /** The current state of these messages: null for one that was deleted. */
     suspend fun lookup(chatId: Long, ids: List<Long>): Outcome<Map<Long, ChannelMessage?>, ChannelReadError>
 }
+
+/**
+ * Reads a group's latest messages for language detection only (PLAN.md Sprint 7). The words are handed straight to the
+ * on-PC detector and dropped: they are never stored, logged or sent anywhere (CLAUDE.md guardrail 10).
+ */
+interface GroupSampler {
+    /** The words of the group's latest messages, newest first, at most [count]. Messages with no words are left out. */
+    suspend fun recentTexts(chatId: Long, count: Int): Outcome<List<String>, ChannelReadError>
+}

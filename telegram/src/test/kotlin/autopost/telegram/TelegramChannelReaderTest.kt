@@ -128,6 +128,20 @@ class TelegramChannelReaderTest {
     }
 
     @Test
+    fun `a language sample is the latest words, newest first, over pages, with no empty messages`(): Unit = runBlocking {
+        val c = Channel().apply {
+            pageCap = 4
+            (1L..10L).forEach { text(it, "m$it") }
+            sticker(11)
+            photo(12, "caption")
+        }
+        val (r, client) = reader(c)
+        assertEquals(listOf("caption", "m10", "m9", "m8", "m7", "m6"), (r.recentTexts(chat, 6) as Outcome.Ok).value)
+        assertEquals(setOf("getChat", "getChatHistory"), client.sentTypes().toSet()) // reads only
+        assertEquals((1..10).map { "m${11 - it}" }.let { listOf("caption") + it }, (r.recentTexts(chat, 200) as Outcome.Ok).value)
+    }
+
+    @Test
     fun `an empty first page is not the end if later pages have messages`(): Unit = runBlocking {
         // TDLib may answer a first request with fewer messages than exist; an empty page ends the read, so this ends with nothing.
         val c = Channel().apply {
