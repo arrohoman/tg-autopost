@@ -161,13 +161,13 @@ Every sprint is built and reviewed on Opus 5.5 (`claude-opus-5-5`). No other mod
   - [x] Tests: property tests (3,000 random cases each: never looser than the ceilings, the admin's word or the chosen values the admin's word leaves open; strictest is order-free; what is saved never passes a ceiling); time zone and daylight-saving tests (London and New York changes, windows past midnight, the PC's own zone changed during the test); stage table; repository; joined-chats reader; service
   - Design decision for the owner: where the admin's word covers a field, the admin's value is used (still within the ceilings), so an admin's "two a day" is not cut back to the default one. The property test found the first version doing that.
   - Not covered yet: the planner that uses the gate is Sprint 10; the Settings screen to change the defaults is Sprint 8 (until then the defaults are the confirmed values); the Communities screens have not been looked at on screen.
-  - **Revision of 2026-12-18: Sprint 4 is open again.** The new plan starts Sprint 4 with the shared kit in `core/domain/kit`, which was not part of Sprint 4 when it was built and ticked. Still to do:
-  - [ ] `StateMachine` from a transition table (allowed moves, reasons, time limits) with a test helper that checks every row
-  - [ ] `Ceiling` and strictest-wins merge (move the Sprint 4 rules engine's ceiling and lock logic onto it)
-  - [ ] `AppendOnly` record helper, used by the audit log and later the decision record
-  - [ ] `PriceRules` as the one home for price checks (price-jump threshold, no typed prices, honest "was" price)
-  - [ ] Move Sprint 2 sign-in states and Sprint 3 account states (and Sprint 4's community stages) onto `StateMachine`, tests unchanged
-  - [ ] Kit tests (table check helper, ceiling merge, append-only refusal)
+  - **Revision of 2026-12-18: Sprint 4 was opened again for the shared kit** (`core/domain/kit`), which was not part of Sprint 4 when it was first ticked. **Kit done (2026-12-18, on Opus 5.5):**
+  - [x] `StateMachine` from a transition table: every move with its reason, optional time limits per state, `move` as a typed result; `tableProblems` checks every row (each move has a reason, the machine's own decision never allows a move outside the table, every state can be reached)
+  - [x] `Ceiling` and `Strictness`: strictest-wins merge, clamp to a ceiling, admin-word locks; the rules engine's `strictest` and its locks now use them (its own helpers are gone)
+  - [x] `AppendOnly` (add, recent, count; no update or delete), with an in-memory version for fakes; the audit log implements it (the database triggers still refuse UPDATE and DELETE)
+  - [x] `PriceRules`: the price-jump hold (moved from `PriceJump`, same behaviour for now; Sprint 5 aligns it), `typedPrices` for post text, and the honest "was" price (the lowest real price of the last 30 days)
+  - [x] Sign-in steps, account status and community stages run on `StateMachine`, every move with its reason; their existing tests pass unchanged. Product states move in Sprint 5.
+  - [x] Kit tests (table check on a sample machine and on all three app machines, ceiling merge and clamp with a 3,000-case order-free test, append-only copies, price rules)
 ---
 
 ## Phase 2: Content pipeline

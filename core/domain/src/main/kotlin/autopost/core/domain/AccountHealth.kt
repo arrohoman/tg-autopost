@@ -1,5 +1,6 @@
 package autopost.core.domain
 
+import autopost.core.domain.kit.StateMachine
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -115,15 +116,21 @@ enum class AccountStatus {
 }
 
 object AccountStatusTransitions {
-    val allowed: Map<AccountStatus, Set<AccountStatus>> = AccountStatus.entries.associateWith { from ->
-        when (from) {
-            AccountStatus.REMOVED -> emptySet()
-            // Nothing goes back to NEW: an account that has been used is never new again.
-            else -> AccountStatus.entries.toSet() - AccountStatus.NEW - from
+    val machine: StateMachine<AccountStatus> = StateMachine.table(AccountStatus.entries) {
+        AccountStatus.entries.filter { it != AccountStatus.REMOVED }.forEach { from ->
+            // Nothing goes back to NEW: an account that has been used is never new again. REMOVED is final.
+            allow(
+                from,
+                AccountStatus.entries.filter { it != AccountStatus.NEW && it != from && it != AccountStatus.REMOVED },
+                because = "the account's sign-in moved on",
+            )
+            allow(from, AccountStatus.REMOVED, because = "a person removed the account; files and key are deleted")
         }
     }
 
-    fun isAllowed(from: AccountStatus, to: AccountStatus): Boolean = from == to || to in allowed.getValue(from)
+    val allowed: Map<AccountStatus, Set<AccountStatus>> = machine.allowed
+
+    fun isAllowed(from: AccountStatus, to: AccountStatus): Boolean = machine.canMoveOrStay(from, to)
 
     fun parse(name: String): AccountStatus? = AccountStatus.entries.firstOrNull { it.name == name }
 }

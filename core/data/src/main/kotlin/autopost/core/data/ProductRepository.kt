@@ -5,13 +5,13 @@ import autopost.core.domain.CheckResult
 import autopost.core.domain.FailedCheckAlerts
 import autopost.core.domain.Money
 import autopost.core.domain.Outcome
-import autopost.core.domain.PriceJump
 import autopost.core.domain.PriceText
 import autopost.core.domain.ProductHashes
 import autopost.core.domain.ProductListing
 import autopost.core.domain.ProductState
 import autopost.core.domain.ProductTransitions
 import autopost.core.domain.ProductType
+import autopost.core.domain.kit.PriceRules
 import java.time.Clock
 
 /** The parts of a product a history row keeps. */
@@ -158,7 +158,7 @@ class ProductRepository(private val db: AutopostDatabase, private val clock: Clo
                 if (pending != null) release(row, now, "the page shows the confirmed price again")
                 PriceOutcome(confirmed, changed = false, held = false)
             }
-            PriceJump.holds(confirmed, seen) -> {
+            PriceRules.holds(confirmed, seen) -> {
                 if (seen != pending) {
                     q.setPending(seen.minor, seen.currency, now, now, row.id)
                     record(row.id, HistoryKind.PRICE_HELD, row.snapshot().copy(price = seen), "was ${confirmed?.show()}")

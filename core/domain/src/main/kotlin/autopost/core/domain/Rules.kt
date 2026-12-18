@@ -1,5 +1,7 @@
 package autopost.core.domain
 
+import autopost.core.domain.kit.Ceiling
+import autopost.core.domain.kit.Strictness
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
@@ -305,14 +307,14 @@ object RulesEngine {
     }
 
     /** The fields the admin's word decides. The Rules tab shows them and does not let anyone change them. */
-    fun lockedFields(adminTerms: RuleSet?): Set<RuleField> = adminTerms?.fields.orEmpty()
+    fun lockedFields(adminTerms: RuleSet?): Set<RuleField> = Ceiling.locked(adminTerms?.fields.orEmpty(), RuleField.entries.toSet())
 
     /**
      * What a destination's own values are saved as: a value above a ceiling is saved as the ceiling, and a field the
      * admin's word decides is not saved at all.
      */
     fun toSave(own: RuleSet, adminTerms: RuleSet?): RulesToSave {
-        val locked = lockedFields(adminTerms) intersect own.fields
+        val locked = Ceiling.locked(lockedFields(adminTerms), own.fields)
         val free = own.without(locked)
         val clamped = strictest(free, Ceilings.forDestination(adminTerms)).only(free.fields)
         val changes = locked.associateWith { SaveChange.LOCKED_BY_ADMIN } +
@@ -322,23 +324,22 @@ object RulesEngine {
 
     /** Field by field, the stricter of the two. A field only one of them sets is taken from that one. */
     fun strictest(a: RuleSet, b: RuleSet): RuleSet = RuleSet(
-        maxPostsPerDay = minOfNullable(a.maxPostsPerDay, b.maxPostsPerDay),
-        maxPostsPerWeek = minOfNullable(a.maxPostsPerWeek, b.maxPostsPerWeek),
-        minGapHours = maxOfNullable(a.minGapHours, b.minGapHours),
-        postTypes = intersect(a.postTypes, b.postTypes),
-        hours = both(a.hours, b.hours) { x, y -> x.intersect(y) },
-        days = intersect(a.days, b.days),
-        languages = intersect(a.languages, b.languages),
-        productTypes = intersect(a.productTypes, b.productTypes),
-        linksAllowed = both(a.linksAllowed, b.linksAllowed) { x, y -> x && y },
-        approvalMode = both(a.approvalMode, b.approvalMode) { x, y ->
-            if (x == ApprovalMode.EVERY_POST || y == ApprovalMode.EVERY_POST) ApprovalMode.EVERY_POST else ApprovalMode.AUTO_FROM_TEMPLATES
-        },
-        postingMode = both(a.postingMode, b.postingMode) { x, y ->
-            if (x == PostingMode.ASSISTED || y == PostingMode.ASSISTED) PostingMode.ASSISTED else PostingMode.AUTOMATIC
-        },
-        typingStatus = both(a.typingStatus, b.typingStatus) { x, y -> x && y },
+        maxPostsPerDay = Ceiling.merge(a.maxPostsPerDay, b.maxPostsPerDay, Strictness.atMost),
+        maxPostsPerWeek = Ceiling.merge(a.maxPostsPerWeek, b.maxPostsPerWeek, Strictness.atMost),
+        minGapHours = Ceiling.merge(a.minGapHours, b.minGapHours, Strictness.atLeast),
+        postTypes = Ceiling.merge(a.postTypes, b.postTypes, Strictness.allowedByBoth()),
+        hours = Ceiling.merge(a.hours, b.hours) { x, y -> x.intersect(y) },
+        days = Ceiling.merge(a.days, b.days, Strictness.allowedByBoth()),
+        languages = Ceiling.merge(a.languages, b.languages, Strictness.allowedByBoth()),
+        productTypes = Ceiling.merge(a.productTypes, b.productTypes, Strictness.allowedByBoth()),
+        linksAllowed = Ceiling.merge(a.linksAllowed, b.linksAllowed, Strictness.onlyIfBoth),
+        approvalMode = Ceiling.merge(a.approvalMode, b.approvalMode, APPROVAL_STRICTEST_FIRST),
+        postingMode = Ceiling.merge(a.postingMode, b.postingMode, POSTING_STRICTEST_FIRST),
+        typingStatus = Ceiling.merge(a.typingStatus, b.typingStatus, Strictness.onlyIfBoth),
     )
+
+    private val APPROVAL_STRICTEST_FIRST = Strictness.ranked(ApprovalMode.EVERY_POST, ApprovalMode.AUTO_FROM_TEMPLATES)
+    private val POSTING_STRICTEST_FIRST = Strictness.ranked(PostingMode.ASSISTED, PostingMode.AUTOMATIC)
 
     /** Is [rules] at least as strict as [other] in every field [other] says something about? */
     @Suppress("CyclomaticComplexMethod") // One check per field.
@@ -377,16 +378,4 @@ object RulesEngine {
         RuleField.POSTING_MODE -> rules.postingMode
         RuleField.TYPING_STATUS -> rules.typingStatus
     }
-}
-
-private fun minOfNullable(a: Int?, b: Int?): Int? = both(a, b) { x, y -> minOf(x, y) }
-
-private fun maxOfNullable(a: Int?, b: Int?): Int? = both(a, b) { x, y -> maxOf(x, y) }
-
-private fun <T> intersect(a: Set<T>?, b: Set<T>?): Set<T>? = both(a, b) { x, y -> x intersect y }
-
-private inline fun <T> both(a: T?, b: T?, merge: (T, T) -> T): T? = when {
-    a == null -> b
-    b == null -> a
-    else -> merge(a, b)
 }

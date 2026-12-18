@@ -1,5 +1,7 @@
 package autopost.core.domain
 
+import autopost.core.domain.kit.StateMachine
+
 /** Where an account's Telegram sign-in stands, as TDLib reports it (authorizationState*). */
 enum class SignInStep {
     STARTING,
@@ -93,50 +95,49 @@ object SignInTransitions {
         SignInStep.WAIT_EMAIL_CODE,
         SignInStep.WAIT_OTHER_DEVICE,
     )
-    private val shutdown = setOf(SignInStep.LOGGING_OUT, SignInStep.CLOSING)
+    private val shutdownSteps = setOf(SignInStep.LOGGING_OUT, SignInStep.CLOSING)
 
-    val allowed: Map<SignInStep, Set<SignInStep>> = mapOf(
-        // A saved session goes straight to READY; a new one asks for the phone number.
-        SignInStep.STARTING to setOf(SignInStep.WAIT_PHONE_NUMBER, SignInStep.READY) + shutdown,
-        SignInStep.WAIT_PHONE_NUMBER to setOf(
+    val machine: StateMachine<SignInStep> = StateMachine.table(SignInStep.entries) {
+        allow(SignInStep.STARTING, SignInStep.WAIT_PHONE_NUMBER, because = "a new session asks for the phone number")
+        allow(SignInStep.STARTING, SignInStep.READY, because = "a saved session goes straight to ready")
+        allow(
+            SignInStep.WAIT_PHONE_NUMBER,
             SignInStep.WAIT_CODE,
             SignInStep.WAIT_OTHER_DEVICE,
             SignInStep.WAIT_EMAIL_ADDRESS,
-            SignInStep.PREMIUM_REQUIRED,
-        ) + shutdown,
-        SignInStep.WAIT_CODE to setOf(
-            SignInStep.WAIT_PASSWORD,
-            SignInStep.WAIT_EMAIL_ADDRESS,
-            SignInStep.REGISTRATION_REQUIRED,
-            SignInStep.READY,
-            SignInStep.WAIT_PHONE_NUMBER,
-        ) + shutdown,
-        SignInStep.WAIT_EMAIL_ADDRESS to setOf(SignInStep.WAIT_EMAIL_CODE, SignInStep.WAIT_PHONE_NUMBER) + shutdown,
-        SignInStep.WAIT_EMAIL_CODE to setOf(
-            SignInStep.WAIT_CODE,
-            SignInStep.WAIT_PASSWORD,
-            SignInStep.REGISTRATION_REQUIRED,
-            SignInStep.READY,
-            SignInStep.WAIT_PHONE_NUMBER,
-        ) + shutdown,
-        SignInStep.WAIT_OTHER_DEVICE to setOf(
-            SignInStep.WAIT_PASSWORD,
-            SignInStep.REGISTRATION_REQUIRED,
-            SignInStep.READY,
-            SignInStep.WAIT_PHONE_NUMBER,
-        ) + shutdown,
-        SignInStep.WAIT_PASSWORD to setOf(SignInStep.READY, SignInStep.WAIT_PHONE_NUMBER) + shutdown,
+            because = "Telegram asks for the next proof after the phone number",
+        )
+        allow(SignInStep.WAIT_PHONE_NUMBER, SignInStep.PREMIUM_REQUIRED, because = "Telegram wants Premium for this sign-in: a stop")
+        allow(SignInStep.WAIT_CODE, SignInStep.WAIT_PASSWORD, SignInStep.WAIT_EMAIL_ADDRESS, because = "Telegram asks for a further proof")
+        allow(SignInStep.WAIT_CODE, SignInStep.REGISTRATION_REQUIRED, because = "no account for this number: a stop (guardrail 9)")
+        allow(SignInStep.WAIT_CODE, SignInStep.READY, because = "the code was right")
+        allow(SignInStep.WAIT_CODE, SignInStep.WAIT_PHONE_NUMBER, because = "the person starts again")
+        allow(SignInStep.WAIT_EMAIL_ADDRESS, SignInStep.WAIT_EMAIL_CODE, because = "an email code was sent")
+        allow(SignInStep.WAIT_EMAIL_ADDRESS, SignInStep.WAIT_PHONE_NUMBER, because = "the person starts again")
+        allow(SignInStep.WAIT_EMAIL_CODE, SignInStep.WAIT_CODE, SignInStep.WAIT_PASSWORD, because = "Telegram asks for a further proof")
+        allow(SignInStep.WAIT_EMAIL_CODE, SignInStep.REGISTRATION_REQUIRED, because = "no account for this number: a stop (guardrail 9)")
+        allow(SignInStep.WAIT_EMAIL_CODE, SignInStep.READY, because = "the email code was right")
+        allow(SignInStep.WAIT_EMAIL_CODE, SignInStep.WAIT_PHONE_NUMBER, because = "the person starts again")
+        allow(SignInStep.WAIT_OTHER_DEVICE, SignInStep.WAIT_PASSWORD, because = "the other device confirmed; a password follows")
+        allow(SignInStep.WAIT_OTHER_DEVICE, SignInStep.REGISTRATION_REQUIRED, because = "no account for this number: a stop (guardrail 9)")
+        allow(SignInStep.WAIT_OTHER_DEVICE, SignInStep.READY, because = "the other device confirmed")
+        allow(SignInStep.WAIT_OTHER_DEVICE, SignInStep.WAIT_PHONE_NUMBER, because = "the person starts again")
+        allow(SignInStep.WAIT_PASSWORD, SignInStep.READY, because = "the password was right")
+        allow(SignInStep.WAIT_PASSWORD, SignInStep.WAIT_PHONE_NUMBER, because = "the person starts again")
         // Stops: the only way on is back to the phone number, or shutting the client down.
-        SignInStep.REGISTRATION_REQUIRED to setOf(SignInStep.WAIT_PHONE_NUMBER) + shutdown,
-        SignInStep.PREMIUM_REQUIRED to setOf(SignInStep.WAIT_PHONE_NUMBER) + shutdown,
-        SignInStep.READY to shutdown,
-        SignInStep.LOGGING_OUT to setOf(SignInStep.CLOSING),
-        SignInStep.CLOSING to setOf(SignInStep.CLOSED),
-        // Terminal: a closed client is never reused. Signing in again starts a new client.
-        SignInStep.CLOSED to emptySet(),
-    )
+        allow(SignInStep.REGISTRATION_REQUIRED, SignInStep.WAIT_PHONE_NUMBER, because = "the person tries another number")
+        allow(SignInStep.PREMIUM_REQUIRED, SignInStep.WAIT_PHONE_NUMBER, because = "the person tries another number")
+        SignInStep.entries.filter { it !in shutdownSteps && it != SignInStep.CLOSED }.forEach {
+            allow(it, shutdownSteps, because = "the person signs out, or the app closes the client")
+        }
+        allow(SignInStep.LOGGING_OUT, SignInStep.CLOSING, because = "the sign-out finished; the client closes")
+        allow(SignInStep.CLOSING, SignInStep.CLOSED, because = "the client is closed")
+        // CLOSED is final: a closed client is never reused. Signing in again starts a new client.
+    }
 
-    fun isAllowed(from: SignInStep, to: SignInStep): Boolean = from == to || to in allowed.getValue(from)
+    val allowed: Map<SignInStep, Set<SignInStep>> = machine.allowed
+
+    fun isAllowed(from: SignInStep, to: SignInStep): Boolean = machine.canMoveOrStay(from, to)
 
     fun isWaitingForPerson(step: SignInStep): Boolean = step in waitingForPerson
 

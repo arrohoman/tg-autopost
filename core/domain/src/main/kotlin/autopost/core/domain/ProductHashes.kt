@@ -39,18 +39,6 @@ object ProductHashes {
     }
 }
 
-/** A new price far above the last confirmed one waits for one confirmation from a person (PLAN.md Sprint 5). */
-object PriceJump {
-    /** Only a rise holds. A new price in another currency also holds. A missing price on either side never does. */
-    fun holds(confirmed: Money?, seen: Money?, percent: Int = Defaults.PRICE_JUMP_PERCENT): Boolean {
-        if (confirmed == null || seen == null) return false
-        if (confirmed.currency != seen.currency) return true
-        return seen.minor * PERCENT_BASE > confirmed.minor * (PERCENT_BASE + percent)
-    }
-
-    private const val PERCENT_BASE = 100L
-}
-
 /** Alerts for products whose checks keep failing: once a day after 24 hours without a good load. */
 object FailedCheckAlerts {
     val AFTER: Duration = Duration.ofHours(24)

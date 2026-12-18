@@ -1,5 +1,6 @@
 package autopost.core.domain
 
+import autopost.core.domain.kit.PriceRules
 import java.time.Duration
 import java.time.Instant
 import kotlin.test.Test
@@ -84,35 +85,35 @@ class ProductHashesTest {
 
     @Test
     fun `a rise above 30 percent holds, 30 percent exactly does not`() {
-        assertFalse(PriceJump.holds(Money(1000, "USD"), Money(1300, "USD")))
-        assertTrue(PriceJump.holds(Money(1000, "USD"), Money(1301, "USD")))
+        assertFalse(PriceRules.holds(Money(1000, "USD"), Money(1300, "USD")))
+        assertTrue(PriceRules.holds(Money(1000, "USD"), Money(1301, "USD")))
     }
 
     @Test
     fun `small rises, drops and the same price never hold`() {
-        assertFalse(PriceJump.holds(Money(1000, "USD"), Money(1000, "USD")))
-        assertFalse(PriceJump.holds(Money(1000, "USD"), Money(1100, "USD")))
-        assertFalse(PriceJump.holds(Money(1000, "USD"), Money(10, "USD")))
+        assertFalse(PriceRules.holds(Money(1000, "USD"), Money(1000, "USD")))
+        assertFalse(PriceRules.holds(Money(1000, "USD"), Money(1100, "USD")))
+        assertFalse(PriceRules.holds(Money(1000, "USD"), Money(10, "USD")))
     }
 
     @Test
     fun `another currency holds, a missing price never does`() {
-        assertTrue(PriceJump.holds(Money(1000, "USD"), Money(1000, "EUR")))
-        assertFalse(PriceJump.holds(null, Money(1000, "USD")))
-        assertFalse(PriceJump.holds(Money(1000, "USD"), null))
+        assertTrue(PriceRules.holds(Money(1000, "USD"), Money(1000, "EUR")))
+        assertFalse(PriceRules.holds(null, Money(1000, "USD")))
+        assertFalse(PriceRules.holds(Money(1000, "USD"), null))
     }
 
     @Test
     fun `a rise from zero holds and the threshold can be changed`() {
-        assertTrue(PriceJump.holds(Money(0, "USD"), Money(1, "USD")))
-        assertTrue(PriceJump.holds(Money(1000, "USD"), Money(1200, "USD"), percent = 10))
-        assertFalse(PriceJump.holds(Money(1000, "USD"), Money(1200, "USD"), percent = 50))
+        assertTrue(PriceRules.holds(Money(0, "USD"), Money(1, "USD")))
+        assertTrue(PriceRules.holds(Money(1000, "USD"), Money(1200, "USD"), percent = 10))
+        assertFalse(PriceRules.holds(Money(1000, "USD"), Money(1200, "USD"), percent = 50))
     }
 
     @Test
     fun `the largest allowed price does not overflow`() {
-        assertTrue(PriceJump.holds(Money(1, "USD"), Money(Money.MAX_MINOR, "USD")))
-        assertFalse(PriceJump.holds(Money(Money.MAX_MINOR, "USD"), Money(Money.MAX_MINOR, "USD")))
+        assertTrue(PriceRules.holds(Money(1, "USD"), Money(Money.MAX_MINOR, "USD")))
+        assertFalse(PriceRules.holds(Money(Money.MAX_MINOR, "USD"), Money(Money.MAX_MINOR, "USD")))
     }
 
     // ---- failed-check alerts

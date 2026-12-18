@@ -1,5 +1,6 @@
 package autopost.core.domain
 
+import autopost.core.domain.kit.StateMachine
 import java.time.Duration
 import java.time.Instant
 
@@ -28,31 +29,33 @@ sealed interface StageMove {
  * a group a target, and after a "no" the app never asks again (only the admin can change it, by a new record).
  */
 object CommunityStages {
-    val allowed: Map<CommunityStage, Set<CommunityStage>> = mapOf(
-        CommunityStage.FOUND to setOf(CommunityStage.JOINED, CommunityStage.RULES_BAN_ADS, CommunityStage.NOT_ALLOWED),
-        CommunityStage.JOINED to setOf(
-            CommunityStage.PERMISSION_ASKED,
-            CommunityStage.POSTING,
-            CommunityStage.RULES_BAN_ADS,
-            CommunityStage.NOT_ALLOWED,
-        ),
-        CommunityStage.PERMISSION_ASKED to setOf(
-            CommunityStage.POSTING,
-            CommunityStage.NO_REPLY,
-            CommunityStage.NOT_ALLOWED,
-            CommunityStage.RULES_BAN_ADS,
-        ),
+    val machine: StateMachine<CommunityStage> = StateMachine.table(CommunityStage.entries) {
+        allow(CommunityStage.FOUND, CommunityStage.JOINED, because = "a person joined it, one press (guardrail 5)")
+        allow(CommunityStage.FOUND, CommunityStage.RULES_BAN_ADS, CommunityStage.NOT_ALLOWED, because = "its rules or admin say no ads")
+        allow(CommunityStage.JOINED, CommunityStage.PERMISSION_ASKED, because = "a person asked the admin")
+        allow(CommunityStage.JOINED, CommunityStage.POSTING, because = "a valid permission record is on file (guardrail 1)")
+        allow(CommunityStage.JOINED, CommunityStage.RULES_BAN_ADS, CommunityStage.NOT_ALLOWED, because = "its rules or admin say no ads")
+        allow(CommunityStage.PERMISSION_ASKED, CommunityStage.POSTING, because = "the admin agreed and the record is on file (guardrail 1)")
+        allow(CommunityStage.PERMISSION_ASKED, CommunityStage.NO_REPLY, because = "no answer to the request")
+        allow(CommunityStage.PERMISSION_ASKED, CommunityStage.NOT_ALLOWED, CommunityStage.RULES_BAN_ADS, because = "the admin said no")
         // The one follow-up (guardrail 5) goes back to "asked".
-        CommunityStage.NO_REPLY to setOf(CommunityStage.PERMISSION_ASKED, CommunityStage.POSTING, CommunityStage.NOT_ALLOWED),
-        CommunityStage.POSTING to setOf(CommunityStage.PERMISSION_ASKED, CommunityStage.RULES_BAN_ADS, CommunityStage.NOT_ALLOWED),
+        allow(CommunityStage.NO_REPLY, CommunityStage.PERMISSION_ASKED, because = "the one follow-up after 7 days (guardrail 5)")
+        allow(CommunityStage.NO_REPLY, CommunityStage.POSTING, because = "the admin agreed late and the record is on file")
+        allow(CommunityStage.NO_REPLY, CommunityStage.NOT_ALLOWED, because = "the admin said no")
+        allow(CommunityStage.POSTING, CommunityStage.PERMISSION_ASKED, because = "the permission is being renewed")
+        allow(CommunityStage.POSTING, CommunityStage.RULES_BAN_ADS, CommunityStage.NOT_ALLOWED, because = "the admin withdrew permission")
         // The admin may grant an exception to "no ads", in writing.
-        CommunityStage.RULES_BAN_ADS to setOf(CommunityStage.PERMISSION_ASKED, CommunityStage.POSTING, CommunityStage.NOT_ALLOWED),
+        allow(CommunityStage.RULES_BAN_ADS, CommunityStage.PERMISSION_ASKED, because = "a person asks for an exception")
+        allow(CommunityStage.RULES_BAN_ADS, CommunityStage.POSTING, because = "the admin granted an exception in writing")
+        allow(CommunityStage.RULES_BAN_ADS, CommunityStage.NOT_ALLOWED, because = "the admin said no")
         // Never asked again; only a new record from the admin moves it.
-        CommunityStage.NOT_ALLOWED to setOf(CommunityStage.POSTING),
-    )
+        allow(CommunityStage.NOT_ALLOWED, CommunityStage.POSTING, because = "the admin changed their mind, by a new record")
+    }
+
+    val allowed: Map<CommunityStage, Set<CommunityStage>> = machine.allowed
 
     fun move(from: CommunityStage, to: CommunityStage, hasValidPermission: Boolean): StageMove = when {
-        to !in allowed.getValue(from) -> StageMove.NotInTable
+        !machine.canMove(from, to) -> StageMove.NotInTable
         to == CommunityStage.POSTING && !hasValidPermission -> StageMove.NeedsPermission
         else -> StageMove.Allowed
     }
