@@ -1,5 +1,6 @@
 package autopost.core.data
 
+import autopost.core.domain.Outcome
 import autopost.testing.FakeClock
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -18,8 +19,8 @@ class AccountRepositoryTest {
         openOk(files(dir), newKey(), clock).use { db ->
             val audit = AuditLog(db.database, clock)
             val repo = AccountRepository(db.database, clock, audit)
-            val a = repo.add("Account 1", "owner") { "telegram/account-$it" }
-            val b = repo.add("Account 2", "owner") { "telegram/account-$it" }
+            val a = (repo.add("Account 1", "owner") { "telegram/account-$it" } as Outcome.Ok).value
+            val b = (repo.add("Account 2", "owner") { "telegram/account-$it" } as Outcome.Ok).value
             assertEquals("telegram/account-${a.id}", a.sessionFolder)
             assertTrue(a.dryRun && b.dryRun)
             assertEquals("NEW", a.status)

@@ -87,6 +87,14 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
 - **Modules:** `telegram`, `native/tdlib`, `app-desktop`.
 - **Acceptance:** a test account signs in and out on the test DC; registration state stops with a message; session closed elsewhere pauses the account and shows Sign in again.
 - **Tests:** sign-in state machine unit tests with `FakeTdClient`; one integration test on the test DC (manual trigger in CI).
+- **Status (2026-12-18, Opus 5.5): code done, three items open.** TDLib is used through its JSON interface (`tdjson.dll` with JNA), not JNI; CLAUDE.md's stack table says so (owner's decision).
+  - [x] State machine in `core/domain`: 13 steps, a table, and a test for every allowed and refused transition
+  - [x] `TdClient` over td_json, one client per account with its own folder and DPAPI database key; every sign-in step; registration and Premium stop; honest device and app name; sign-in screen says the app uses the Telegram API
+  - [x] Pinned TDLib 1.8.72 (`native/tdlib/tdlib.properties`) with a build script and a GitHub workflow that builds it
+  - [x] `FakeTdClient` state-machine tests, plus a scripted-engine test of the whole service
+  - [ ] The workflow's Windows build of `tdjson.dll` has finished, its SHA-256 is in `tdlib.properties`, and the packaged app loads it and reports 1.8.72 (self-check)
+  - [ ] A test account signs in and out on the test DC (needs the owner's api_id/api_hash and a 99966XYYYY test account as repository secrets; run the "Test DC sign-in" workflow)
+  - [ ] CI green on the commit that fixes the shared-database race found in Sprint 3 (the first Sprint 2 commit failed on Linux with `SQLITE_BUSY`)
 
 ### Sprint 3: Accounts screen
 - **Goal:** manage up to 10 accounts.
@@ -94,6 +102,16 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
 - **Modules:** `telegram`, `core/domain`, `app-desktop`.
 - **Acceptance:** 10 test accounts run side by side, each on its own thread and folder; removing one leaves no files.
 - **Tests:** health score unit tests; remove-account file cleanup test.
+- **Built (2026-12-18, Sonnet 5.5). Not ticked: CLAUDE.md requires Opus 5.5 to review the diff against the guardrails first.**
+  - [ ] Add (at most 10), pause, resume, sign out, Remove account (signs out, closes the client, deletes the folder and the database key, keeps the row so its groups keep their history)
+  - [ ] Account card: status, health score, groups, posts today (always 0 until Sprint 10), last warning, pause reason
+  - [ ] Health score: start 100, -40 spam limit, -20 removal or ban, -5 per admin deletion, +1 per clean UTC day, pause below 50; worked out from an append-only event log, never stored
+  - [ ] Uninstall: "Remove all sessions" in the app and `autopost.exe --remove-all-sessions` (refuses while the app is open; creates nothing on a PC that was never set up). The prompt in the MSI uninstaller is Sprint 15.
+  - [ ] Acceptance, 10 test accounts side by side, each with its own client, folder and key: passes with a scripted TDLib; the same run against the real `tdjson.dll` waits for the TDLib build (see Sprint 2)
+  - [ ] Acceptance, removing one leaves no files: passes (folder with leftovers, database key, other accounts untouched)
+  - [ ] Tests: health score (11), health and account repositories (8), account management, cleanup and uninstall command (9)
+  - Decisions to confirm, all on the stricter side (CLAUDE.md: stricter wins): a removal or ban pauses the account like a spam limit does; an account below 50 cannot be resumed until it recovers; only a person resumes; "-5 per admin deletion" counts deletions within a day of posting, and the events are recorded by Sprints 11 and 14.
+  - Fixed on the way: several threads each opened their own database connection and collided (`SQLITE_BUSY`); every repository call now runs under one lock (`DbLock`).
 
 ### Sprint 4: Communities, permissions and Rules tab
 - **Goal:** destinations exist with permission records and rules, and the ceiling logic is proven.

@@ -1,0 +1,26 @@
+-- v2 -> v3: account health events and pauses.
+CREATE TABLE account_health_event (
+    id INTEGER NOT NULL PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES account(id),
+    event_type TEXT NOT NULL CHECK (event_type IN ('SPAM_LIMIT', 'REMOVED_OR_BANNED', 'ADMIN_DELETION')),
+    at_ms INTEGER NOT NULL,
+    detail TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX account_health_event_account ON account_health_event(account_id, at_ms);
+
+CREATE TRIGGER account_health_event_no_update BEFORE UPDATE ON account_health_event
+BEGIN
+    SELECT RAISE(ABORT, 'account_health_event is append-only');
+END;
+
+CREATE TRIGGER account_health_event_no_delete BEFORE DELETE ON account_health_event
+BEGIN
+    SELECT RAISE(ABORT, 'account_health_event is append-only');
+END;
+
+CREATE TABLE account_pause (
+    account_id INTEGER NOT NULL PRIMARY KEY REFERENCES account(id),
+    reason TEXT NOT NULL CHECK (reason IN ('OWNER', 'WARNING', 'LOW_HEALTH', 'SESSION_ENDED')),
+    paused_at_ms INTEGER NOT NULL
+);

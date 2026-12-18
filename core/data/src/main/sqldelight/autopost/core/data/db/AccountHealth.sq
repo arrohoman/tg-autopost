@@ -1,0 +1,49 @@
+-- Schema v3 (migrations/2.sqm): health events and pauses. Events are append-only, like the audit log;
+-- the score is worked out from them (core/domain AccountHealth), never stored.
+CREATE TABLE account_health_event (
+    id INTEGER NOT NULL PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES account(id),
+    event_type TEXT NOT NULL CHECK (event_type IN ('SPAM_LIMIT', 'REMOVED_OR_BANNED', 'ADMIN_DELETION')),
+    at_ms INTEGER NOT NULL,
+    detail TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX account_health_event_account ON account_health_event(account_id, at_ms);
+
+CREATE TRIGGER account_health_event_no_update BEFORE UPDATE ON account_health_event
+BEGIN
+    SELECT RAISE(ABORT, 'account_health_event is append-only');
+END;
+
+CREATE TRIGGER account_health_event_no_delete BEFORE DELETE ON account_health_event
+BEGIN
+    SELECT RAISE(ABORT, 'account_health_event is append-only');
+END;
+
+-- One row means the account is paused. Resuming deletes the row; the audit log keeps the history.
+CREATE TABLE account_pause (
+    account_id INTEGER NOT NULL PRIMARY KEY REFERENCES account(id),
+    reason TEXT NOT NULL CHECK (reason IN ('OWNER', 'WARNING', 'LOW_HEALTH', 'SESSION_ENDED')),
+    paused_at_ms INTEGER NOT NULL
+);
+
+addEvent:
+INSERT INTO account_health_event (account_id, event_type, at_ms, detail) VALUES (?, ?, ?, ?);
+
+eventsFor:
+SELECT event_type, at_ms FROM account_health_event WHERE account_id = ? ORDER BY at_ms, id;
+
+lastEvent:
+SELECT event_type, at_ms, detail FROM account_health_event WHERE account_id = ? ORDER BY at_ms DESC, id DESC LIMIT 1;
+
+pause:
+INSERT OR IGNORE INTO account_pause (account_id, reason, paused_at_ms) VALUES (?, ?, ?);
+
+resume:
+DELETE FROM account_pause WHERE account_id = ?;
+
+pauseFor:
+SELECT reason, paused_at_ms FROM account_pause WHERE account_id = ?;
+
+groupCount:
+SELECT count(*) FROM community WHERE account_id = ?;

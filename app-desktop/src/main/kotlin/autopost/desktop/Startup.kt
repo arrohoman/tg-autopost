@@ -1,5 +1,6 @@
 package autopost.desktop
 
+import autopost.core.data.AccountHealthRepository
 import autopost.core.data.AccountRepository
 import autopost.core.data.AuditLog
 import autopost.core.data.DatabaseError
@@ -45,6 +46,7 @@ class AppServices(
     val audit: AuditLog = AuditLog(db.database, clock)
     val pinLock: PinLock = PinLock(db.database, clock, audit)
     val accounts: AccountRepository = AccountRepository(db.database, clock, audit)
+    val health: AccountHealthRepository = AccountHealthRepository(db.database, accounts, clock, audit)
 
     /** For work that outlives a screen, such as TDLib sessions. Cancelled on close. */
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + io)

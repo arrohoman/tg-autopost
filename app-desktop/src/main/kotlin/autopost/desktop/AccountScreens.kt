@@ -24,25 +24,38 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import autopost.core.data.AccountRecord
+import autopost.core.data.AccountCard
+import autopost.core.data.LastWarning
+import autopost.core.data.ResumeResult
 import autopost.core.domain.AccountAuthStatus
+import autopost.core.domain.AccountHealth
+import autopost.core.domain.AccountLimits
 import autopost.core.domain.Outcome
 import autopost.core.domain.SignInState
 import autopost.telegram.SignInError
 import autopost.telegram.TelegramSignIn
 import kotlinx.coroutines.launch
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 
-/** The accounts list on the home screen, with Add account and the API keys button. */
+/** What the screen does with a sign-in that could not start: ask for the API keys, or say why not. */
+private fun startProblemText(problem: SignInStartProblem): String? = when (problem) {
+    SignInStartProblem.NoApiKeys -> null
+    is SignInStartProblem.TdlibMissing -> Strings.format("accounts.tdlibMissing", problem.reason)
+    SignInStartProblem.SecretStoreFailed -> Strings["accounts.secretStoreFailed"]
+}
+
+/** The accounts on the home screen: a card each, Add account, the API keys button and the uninstall section. */
 @Composable
 fun AccountsSection(telegram: TelegramService) {
-    val accounts by telegram.accountList.collectAsState()
+    val cards by telegram.cards.collectAsState()
     var signingIn by remember { mutableStateOf<TelegramSignIn?>(null) }
     var showKeys by remember { mutableStateOf(false) }
-    var confirmSignOut by remember { mutableStateOf<AccountRecord?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
+    var dialog by remember { mutableStateOf<AccountDialog?>(null) }
 
     fun open(accountId: Long) {
         when (val r = telegram.signIn(accountId)) {
@@ -50,73 +63,168 @@ fun AccountsSection(telegram: TelegramService) {
                 problem = null
                 signingIn = r.value
             }
-            is Outcome.Err -> when (val p = r.error) {
-                SignInStartProblem.NoApiKeys -> showKeys = true
-                is SignInStartProblem.TdlibMissing -> problem = Strings.format("accounts.tdlibMissing", p.reason)
-                SignInStartProblem.SecretStoreFailed -> problem = Strings["accounts.secretStoreFailed"]
+            is Outcome.Err -> {
+                problem = startProblemText(r.error)
+                if (problem == null) showKeys = true
             }
+        }
+    }
+
+    fun addAndOpen() {
+        when (val added = telegram.addAccount()) {
+            is Outcome.Ok -> open(added.value.id)
+            is Outcome.Err -> problem = Strings.format("accounts.limit", AccountLimits.MAX_ACCOUNTS)
         }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(Strings["accounts.heading"], style = MaterialTheme.typography.titleMedium)
         if (telegram.usesTestDc) Text(Strings["accounts.testDc"], style = MaterialTheme.typography.bodySmall)
-        accounts.forEach { account ->
-            AccountRow(
-                account = account,
-                onSignIn = { open(account.id) },
-                onSignOut = { confirmSignOut = account },
+        cards.forEach { card ->
+            AccountCardView(
+                card = card,
+                onSignIn = { open(card.account.id) },
+                onAction = { dialog = it },
+                onPause = { telegram.pauseAccount(card.account.id) },
+                onResume = { dialog = AccountDialog.Resume(card.account.id, telegram.resumeAccount(card.account.id)) },
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
-                if (!telegram.apiKeysSaved()) showKeys = true else open(telegram.addAccount().id)
-            }) { Text(Strings["accounts.add"]) }
-            OutlinedButton(onClick = { showKeys = true }) { Text(Strings["accounts.apiKeys"]) }
-        }
+        AddAccountRow(
+            canAdd = cards.size < AccountLimits.MAX_ACCOUNTS,
+            onAdd = { if (!telegram.apiKeysSaved()) showKeys = true else addAndOpen() },
+            onKeys = { showKeys = true },
+        )
         problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        UninstallSection(onRemoveAll = { dialog = AccountDialog.ConfirmRemoveAll })
     }
 
-    signingIn?.let { SignInDialog(it, usesTestDc = telegram.usesTestDc, onClose = { signingIn = null }) }
-    if (showKeys) ApiKeysDialog(telegram, onClose = { showKeys = false })
-    confirmSignOut?.let { account ->
-        AlertDialog(
-            onDismissRequest = { confirmSignOut = null },
-            title = { Text(Strings["accounts.signOut.title"]) },
-            text = { Text(Strings.format("accounts.signOut.body", account.label)) },
-            confirmButton = {
-                Button(onClick = {
-                    confirmSignOut = null
-                    scope.launch { telegram.signOut(account.id) }
-                }) { Text(Strings["accounts.signOut"]) }
-            },
-            dismissButton = { TextButton(onClick = { confirmSignOut = null }) { Text(Strings["pin.dialog.cancel"]) } },
-        )
-    }
+    AccountOverlays(
+        telegram = telegram,
+        signingIn = signingIn,
+        showKeys = showKeys,
+        dialog = dialog,
+        cards = cards,
+        onCloseSignIn = { signingIn = null },
+        onCloseKeys = { showKeys = false },
+        onDialog = { dialog = it },
+    )
+}
+
+/** Whatever dialog is open on top of the accounts list. */
+@Composable
+private fun AccountOverlays(
+    telegram: TelegramService,
+    signingIn: TelegramSignIn?,
+    showKeys: Boolean,
+    dialog: AccountDialog?,
+    cards: List<AccountCard>,
+    onCloseSignIn: () -> Unit,
+    onCloseKeys: () -> Unit,
+    onDialog: (AccountDialog?) -> Unit,
+) {
+    signingIn?.let { SignInDialog(it, usesTestDc = telegram.usesTestDc, onClose = onCloseSignIn) }
+    if (showKeys) ApiKeysDialog(telegram, onClose = onCloseKeys)
+    dialog?.let { AccountDialogs(telegram, it, cards, onChange = onDialog) }
 }
 
 @Composable
-private fun AccountRow(account: AccountRecord, onSignIn: () -> Unit, onSignOut: () -> Unit) {
+private fun AddAccountRow(canAdd: Boolean, onAdd: () -> Unit, onKeys: () -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = onAdd, enabled = canAdd) { Text(Strings["accounts.add"]) }
+        OutlinedButton(onClick = onKeys) { Text(Strings["accounts.apiKeys"]) }
+    }
+}
+
+/** The questions the accounts screen asks before it signs out, removes or resumes anything. */
+sealed interface AccountDialog {
+    data class ConfirmSignOut(val accountId: Long) : AccountDialog
+
+    data class ConfirmRemove(val accountId: Long) : AccountDialog
+
+    /** Signing the account out on Telegram failed; removing it anyway leaves its session active there. */
+    data class RemoveAnyway(val accountId: Long) : AccountDialog
+
+    data object ConfirmRemoveAll : AccountDialog
+
+    data class Info(val message: String) : AccountDialog
+
+    data class Resume(val accountId: Long, val result: ResumeResult) : AccountDialog
+}
+
+@Composable
+private fun AccountCardView(
+    card: AccountCard,
+    onSignIn: () -> Unit,
+    onAction: (AccountDialog) -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+) {
+    val account = card.account
     Card(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.padding(12.dp).fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(account.label, style = MaterialTheme.typography.bodyLarge)
                 Text(statusText(account.status), style = MaterialTheme.typography.bodySmall)
+                Text(
+                    Strings.format("accounts.card.health", card.health),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = healthColor(card.health),
+                )
+                Text(Strings.format("accounts.card.counts", card.groups, card.postsToday), style = MaterialTheme.typography.bodySmall)
+                card.lastWarning?.let { Text(lastWarningText(it), style = MaterialTheme.typography.bodySmall) }
+                card.pause?.let {
+                    Text(
+                        Strings["accounts.pause.${it.reason.name}"],
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
-            when (account.status) {
-                AccountAuthStatus.READY.name -> OutlinedButton(onClick = onSignOut) { Text(Strings["accounts.signOut"]) }
-                AccountAuthStatus.SIGNED_OUT_ELSEWHERE.name, AccountAuthStatus.SIGNED_OUT.name ->
-                    Button(onClick = onSignIn) { Text(Strings["accounts.signInAgain"]) }
-                AccountAuthStatus.STOPPED.name -> OutlinedButton(onClick = onSignIn) { Text(Strings["accounts.tryAgain"]) }
-                else -> Button(onClick = onSignIn) { Text(Strings["accounts.continue"]) }
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                PrimaryAction(account.status, onSignIn)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (card.pause == null) {
+                        TextButton(onClick = onPause) { Text(Strings["accounts.pause"]) }
+                    } else {
+                        TextButton(onClick = onResume) { Text(Strings["accounts.resume"]) }
+                    }
+                    if (account.status == AccountAuthStatus.READY.name) {
+                        TextButton(onClick = { onAction(AccountDialog.ConfirmSignOut(account.id)) }) { Text(Strings["accounts.signOut"]) }
+                    }
+                    TextButton(onClick = { onAction(AccountDialog.ConfirmRemove(account.id)) }) { Text(Strings["accounts.remove"]) }
+                }
             }
         }
     }
 }
+
+@Composable
+private fun PrimaryAction(status: String, onSignIn: () -> Unit) {
+    when (status) {
+        AccountAuthStatus.READY.name -> Unit
+        AccountAuthStatus.SIGNED_OUT_ELSEWHERE.name, AccountAuthStatus.SIGNED_OUT.name ->
+            Button(onClick = onSignIn) { Text(Strings["accounts.signInAgain"]) }
+        AccountAuthStatus.STOPPED.name -> OutlinedButton(onClick = onSignIn) { Text(Strings["accounts.tryAgain"]) }
+        else -> Button(onClick = onSignIn) { Text(Strings["accounts.continue"]) }
+    }
+}
+
+@Composable
+private fun healthColor(score: Int): Color = when {
+    score < AccountHealth.PAUSE_BELOW -> MaterialTheme.colorScheme.error
+    score < HEALTH_WATCH_BELOW -> MaterialTheme.colorScheme.tertiary
+    else -> MaterialTheme.colorScheme.onSurface
+}
+
+private fun lastWarningText(warning: LastWarning): String = Strings.format(
+    "accounts.card.lastWarning",
+    Strings["accounts.warning.${warning.type.name}"],
+    DATE.format(warning.at.atZone(ZoneOffset.UTC)),
+)
 
 private fun statusText(status: String): String = when (status) {
     AccountAuthStatus.READY.name -> Strings["accounts.status.ready"]
@@ -125,6 +233,125 @@ private fun statusText(status: String): String = when (status) {
     AccountAuthStatus.STOPPED.name -> Strings["accounts.status.stopped"]
     else -> Strings["accounts.status.signingIn"]
 }
+
+/** Uninstalling does not sign accounts out by itself. This is where the person can end every session first. */
+@Composable
+private fun UninstallSection(onRemoveAll: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(Strings["accounts.uninstall.heading"], style = MaterialTheme.typography.titleSmall)
+        Text(Strings["accounts.uninstall.body"], style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = onRemoveAll) { Text(Strings["accounts.uninstall.button"]) }
+    }
+}
+
+@Composable
+private fun AccountDialogs(telegram: TelegramService, dialog: AccountDialog, cards: List<AccountCard>, onChange: (AccountDialog?) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val label = { id: Long -> cards.firstOrNull { it.account.id == id }?.account?.label.orEmpty() }
+    fun remove(id: Long, anyway: Boolean) {
+        onChange(null)
+        scope.launch {
+            when (val r = telegram.removeAccount(id, allowWithoutLogout = anyway)) {
+                is RemoveResult.Removed -> if (!r.loggedOut) onChange(AccountDialog.Info(Strings["accounts.remove.notLoggedOut"]))
+                is RemoveResult.Failed -> onChange(
+                    if (r.reason ==
+                        RemoveProblem.LOGOUT_FAILED
+                    ) {
+                        AccountDialog.RemoveAnyway(id)
+                    } else {
+                        AccountDialog.Info(Strings["accounts.remove.failed.${r.reason.name}"])
+                    },
+                )
+            }
+        }
+    }
+    when (dialog) {
+        is AccountDialog.ConfirmSignOut -> Confirm(
+            title = Strings["accounts.signOut.title"],
+            body = Strings.format("accounts.signOut.body", label(dialog.accountId)),
+            confirmLabel = Strings["accounts.signOut"],
+            onConfirm = {
+                onChange(null)
+                scope.launch { telegram.signOut(dialog.accountId) }
+            },
+            onDismiss = { onChange(null) },
+        )
+        is AccountDialog.ConfirmRemove -> Confirm(
+            title = Strings["accounts.remove.title"],
+            body = Strings.format("accounts.remove.body", label(dialog.accountId)),
+            confirmLabel = Strings["accounts.remove"],
+            onConfirm = { remove(dialog.accountId, anyway = false) },
+            onDismiss = { onChange(null) },
+        )
+        is AccountDialog.RemoveAnyway -> Confirm(
+            title = Strings["accounts.removeAnyway.title"],
+            body = Strings.format("accounts.removeAnyway.body", label(dialog.accountId)),
+            confirmLabel = Strings["accounts.removeAnyway"],
+            onConfirm = { remove(dialog.accountId, anyway = true) },
+            onDismiss = { onChange(null) },
+        )
+        AccountDialog.ConfirmRemoveAll -> Confirm(
+            title = Strings["accounts.uninstall.confirm.title"],
+            body = Strings["accounts.uninstall.confirm.body"],
+            confirmLabel = Strings["accounts.uninstall.button"],
+            onConfirm = {
+                onChange(null)
+                scope.launch {
+                    val results = telegram.removeAllAccounts(allowWithoutLogout = false)
+                    val stuck = results.values.count { it is RemoveResult.Failed }
+                    onChange(
+                        AccountDialog.Info(
+                            if (stuck ==
+                                0
+                            ) {
+                                Strings["accounts.uninstall.done"]
+                            } else {
+                                Strings.format("accounts.uninstall.partial", stuck)
+                            },
+                        ),
+                    )
+                }
+            },
+            onDismiss = { onChange(null) },
+        )
+        is AccountDialog.Info -> Confirm(
+            title = Strings["accounts.heading"],
+            body = dialog.message,
+            confirmLabel = Strings["signin.close"],
+            onConfirm = { onChange(null) },
+            onDismiss = null,
+        )
+        is AccountDialog.Resume -> ResumeNotice(dialog.result, onClose = { onChange(null) })
+    }
+}
+
+@Composable
+private fun ResumeNotice(result: ResumeResult, onClose: () -> Unit) {
+    when (result) {
+        is ResumeResult.RefusedLowHealth -> Confirm(
+            title = Strings["accounts.resume.refused.title"],
+            body = Strings.format("accounts.resume.refused.body", result.score, AccountHealth.PAUSE_BELOW),
+            confirmLabel = Strings["signin.close"],
+            onConfirm = onClose,
+            onDismiss = null,
+        )
+        ResumeResult.Resumed, ResumeResult.NotPaused -> onClose()
+    }
+}
+
+@Composable
+private fun Confirm(title: String, body: String, confirmLabel: String, onConfirm: () -> Unit, onDismiss: (() -> Unit)?) {
+    AlertDialog(
+        onDismissRequest = { onDismiss?.invoke() ?: onConfirm() },
+        title = { Text(title) },
+        text = { Text(body) },
+        confirmButton = { Button(onClick = onConfirm) { Text(confirmLabel) } },
+        dismissButton = onDismiss?.let { { TextButton(onClick = it) { Text(Strings["pin.dialog.cancel"]) } } },
+    )
+}
+
+private const val HEALTH_WATCH_BELOW = 80
+private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
 
 /** api_id and api_hash from my.telegram.org, kept in the DPAPI secret store. The hash is never shown. */
 @Composable

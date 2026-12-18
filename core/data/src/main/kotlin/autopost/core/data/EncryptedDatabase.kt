@@ -108,6 +108,8 @@ object EncryptedDatabase {
                 .build()
                 .apply { enforceForeignKeys(true) }
                 .toProperties()
+                // Several threads (UI, TDLib sessions) each get a connection; wait for the lock instead of failing.
+                .apply { setProperty("busy_timeout", BUSY_TIMEOUT_MS.toString()) }
         } finally {
             raw.fill(0)
         }
@@ -173,5 +175,6 @@ object EncryptedDatabase {
     private fun sqlReason(e: SQLException): String = "${e.javaClass.simpleName} (code ${e.errorCode})"
 
     private const val KEY_BYTES = 32
+    private const val BUSY_TIMEOUT_MS = 5_000
     private val STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC)
 }

@@ -1,5 +1,6 @@
 package autopost.desktop
 
+import autopost.core.data.EncryptedDatabase
 import autopost.core.domain.Outcome
 import autopost.core.secrets.FileSecretStore
 import autopost.core.secrets.SecretName
@@ -60,7 +61,7 @@ class StartupTest {
         services.log.info("accidental raw key ${key.reveal()}")
         services.close()
         val logText = AppPaths(dir).logs.listDirectoryEntries().joinToString("\n") { it.readText() }
-        assertTrue(logText.contains("Database open at schema v2"))
+        assertTrue(logText.contains("Database open at schema v${EncryptedDatabase.schemaVersion}"))
         assertFalse(logText.contains(key.reveal()))
     }
 }

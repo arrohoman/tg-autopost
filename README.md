@@ -49,6 +49,10 @@ If the key is missing the app stops and changes nothing; it never makes a new ke
 
 `autopost.exe --self-check` starts the services on a temporary folder without a window and exits 0 or 1.
 
+`autopost.exe --remove-all-sessions` signs every account out on Telegram and deletes its session files and key, for
+before uninstalling (the same as "Remove all sessions" in the app). Exit 0 done, 3 some account could not be signed out
+and was kept, 4 the app is open. On a PC where the app was never set up it does nothing.
+
 ## Layout
 
 See the repository layout in `CLAUDE.md`. Every module has a README naming the sprint that fills it.

@@ -3,6 +3,7 @@ package autopost.desktop
 import autopost.core.domain.AccountAuthStatus
 import autopost.core.domain.BuildProfile
 import autopost.core.domain.Outcome
+import autopost.core.domain.PauseReason
 import autopost.core.secrets.SecretName
 import autopost.telegram.TdJsonEngine
 import autopost.telegram.TdLoadError
@@ -17,10 +18,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.exists
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -29,39 +26,6 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
-
-/** td_json stand-in: a client with a saved session goes from parameters straight to ready. */
-private class ScriptedEngine : TdJsonEngine {
-    val requests = CopyOnWriteArrayList<Pair<Int, String>>()
-    private val ids = AtomicInteger()
-    private val started = mutableSetOf<Int>()
-    private val out = LinkedBlockingQueue<String>()
-
-    override fun createClientId() = ids.incrementAndGet()
-
-    override fun send(clientId: Int, request: String) {
-        requests += clientId to request
-        val req = Json.parseToJsonElement(request).jsonObject
-        val type = req["@type"]!!.jsonPrimitive.content
-        val extra = req["@extra"]!!.jsonPrimitive.content
-        when (type) {
-            "getMe" -> out.put("""{"@type":"user","id":${9000 + clientId},"@extra":"$extra","@client_id":$clientId}""")
-            else -> out.put("""{"@type":"ok","@extra":"$extra","@client_id":$clientId}""")
-        }
-        if (started.add(clientId)) auth(clientId, "authorizationStateWaitTdlibParameters")
-        if (type == "setTdlibParameters") auth(clientId, "authorizationStateReady")
-        if (type == "close") listOf("Closing", "Closed").forEach { auth(clientId, "authorizationState$it") }
-    }
-
-    fun auth(clientId: Int, state: String) =
-        out.put("""{"@type":"updateAuthorizationState","authorization_state":{"@type":"$state"},"@client_id":$clientId}""")
-
-    override fun receive(timeoutSeconds: Double): String? = out.poll((timeoutSeconds * 1000).toLong(), TimeUnit.MILLISECONDS)
-
-    override fun execute(request: String): String? = """{"@type":"ok"}"""
-
-    override fun setLogSink(maxVerbosity: Int, sink: (verbosity: Int, message: String) -> Unit) = Unit
-}
 
 class TelegramServiceTest {
     @TempDir
@@ -80,6 +44,8 @@ class TelegramServiceTest {
         if (!::services.isInitialized) services = (startUp(AppPaths(dir), FakeClock(), TestProtector()) as StartupResult.Ready).services
         return TelegramService(profile, AppPaths(dir).telegram, services, "0.0.1", load).also { opened += it }
     }
+
+    private fun addTo(t: TelegramService) = (t.addAccount() as Outcome.Ok).value
 
     @AfterTest
     fun tearDown() {
@@ -101,7 +67,7 @@ class TelegramServiceTest {
     @Test
     fun `signing in needs api keys and TDLib`() {
         val missing = service(load = { Outcome.Err(TdLoadError("tdjson not found")) })
-        val account = missing.addAccount()
+        val account = addTo(missing)
         assertEquals(Outcome.Err(SignInStartProblem.NoApiKeys), missing.signIn(account.id))
         missing.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")
         assertEquals(Outcome.Err(SignInStartProblem.TdlibMissing("tdjson not found")), missing.signIn(account.id))
@@ -111,8 +77,8 @@ class TelegramServiceTest {
     fun `each account gets its own folder and key, on the test DC in dev builds`() = runBlocking {
         val t = service()
         t.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")
-        val a = t.addAccount()
-        val b = t.addAccount()
+        val a = addTo(t)
+        val b = addTo(t)
         assertTrue(a.dryRun && b.dryRun, "new accounts start in dry run")
         assertNotEquals(a.sessionFolder, b.sessionFolder)
         val sa = (t.signIn(a.id) as Outcome.Ok).value
@@ -142,12 +108,14 @@ class TelegramServiceTest {
     fun `a session ended elsewhere pauses the account and the next sign-in starts a new client`() = runBlocking {
         val t = service()
         t.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")
-        val account = t.addAccount()
+        val account = addTo(t)
         val first = (t.signIn(account.id) as Outcome.Ok).value
         withTimeout(10_000) { first.view.first { it.status == AccountAuthStatus.READY } }
 
         listOf("LoggingOut", "Closing", "Closed").forEach { engine.auth(1, "authorizationState$it") }
         withTimeout(10_000) { t.accountList.first { it.single().status == AccountAuthStatus.SIGNED_OUT_ELSEWHERE.name } }
+        // The account is paused too, with its own reason, until a person resumes it.
+        assertEquals(PauseReason.SESSION_ENDED, t.cards.value.single().pause?.reason)
         assertTrue(
             services.audit.recent().any {
                 it.action == "account.status" &&
@@ -180,7 +148,7 @@ class TelegramServiceTest {
     fun `accounts that were signed in are resumed at start`() = runBlocking {
         val t = service()
         t.saveApiKeys("12345", "0123456789abcdef0123456789abcdef")
-        val account = t.addAccount()
+        val account = addTo(t)
         services.accounts.setStatus(account.id, AccountAuthStatus.READY.name, "test")
         val fresh = service()
         fresh.resumeSignedInAccounts()

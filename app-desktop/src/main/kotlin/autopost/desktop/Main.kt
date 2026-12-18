@@ -35,6 +35,7 @@ import kotlin.system.exitProcess
 
 fun main(args: Array<String>) {
     if (SELF_CHECK_ARG in args) exitProcess(selfCheck())
+    if (REMOVE_SESSIONS_ARG in args) exitProcess(removeSessionsCommand())
     val profile = BuildProfile.parse(System.getProperty(BuildProfile.SYSTEM_PROPERTY))
     val dryRunForced = DryRunPolicy.isForced(profile, System.getenv())
     val baseDir = AppDirs.baseDir(
@@ -68,6 +69,27 @@ fun main(args: Array<String>) {
 }
 
 private const val SELF_CHECK_ARG = "--self-check"
+private const val REMOVE_SESSIONS_ARG = "--remove-all-sessions"
+
+/** For the uninstaller. Refuses while the app is open, because the open app holds the session files. */
+private fun removeSessionsCommand(): Int {
+    val profile = BuildProfile.parse(System.getProperty(BuildProfile.SYSTEM_PROPERTY))
+    val baseDir = AppDirs.baseDir(
+        profile = profile,
+        environment = System.getenv(),
+        override = System.getProperty(AppDirs.DATA_DIR_PROPERTY),
+        userHome = System.getProperty("user.home"),
+    )
+    return when (val role = SingleInstance.acquire(baseDir) {}) {
+        is InstanceRole.Secondary -> {
+            println("autopost is open. Close it, then run this again.")
+            RemoveSessionsExit.APP_RUNNING
+        }
+        is InstanceRole.Primary -> role.use {
+            removeAllSessions(AppEnvironment(AppPaths(baseDir), profile, Clock.systemUTC(), platformProtector()))
+        }
+    }
+}
 
 /**
  * Starts the real services on a throwaway folder and stops, with no window: exit 0 when the

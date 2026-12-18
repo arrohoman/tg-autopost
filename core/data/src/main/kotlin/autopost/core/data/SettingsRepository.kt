@@ -8,9 +8,9 @@ import java.time.Clock
  * Secrets never go here; they belong in the secret store.
  */
 class SettingsRepository(private val db: AutopostDatabase, private val clock: Clock, private val audit: AuditLog) {
-    fun get(key: String): String? = db.settingsQueries.get(key).executeAsOneOrNull()
+    fun get(key: String): String? = DbLock.run { db.settingsQueries.get(key).executeAsOneOrNull() }
 
-    fun set(key: String, value: String, actor: String) {
+    fun set(key: String, value: String, actor: String): Unit = DbLock.run {
         db.transaction {
             val old = get(key)
             db.settingsQueries.upsert(key, value, clock.instant().toEpochMilli())

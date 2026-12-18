@@ -18,12 +18,12 @@ class MigrationTest {
     private val clock = FakeClock()
 
     /** Makes a database exactly as a v1 build left it, with some rows in it. */
-    private fun makeV1(f: DatabaseFiles, key: autopost.core.secrets.Secret) {
+    private fun makeOld(f: DatabaseFiles, key: autopost.core.secrets.Secret, version: Int = 1) {
         java.nio.file.Files.createDirectories(f.database.parent)
         val driver = EncryptedDatabase.connect(f.database, key)
         try {
-            driver.runScript(resource("schema-v1.sql"))
-            driver.execute(null, "PRAGMA user_version = 1", 0)
+            driver.runScript(resource("schema-v$version.sql"))
+            driver.execute(null, "PRAGMA user_version = $version", 0)
             driver.execute(
                 null,
                 "INSERT INTO audit_log (at_ms, actor, action, subject, detail) VALUES (1, 'owner', 'v1.row', 'app', '')",
@@ -36,17 +36,17 @@ class MigrationTest {
     }
 
     @Test
-    fun `v1 to v2 runs, keeps the data and leaves an encrypted backup`() {
+    fun `v1 runs through every migration up to the current version, keeps the data and leaves an encrypted backup`() {
         val f = files(dir)
         val key = newKey()
-        makeV1(f, key)
+        makeOld(f, key)
 
         val db = openOk(f, key, clock)
         db.use {
             val report = checkNotNull(it.migration)
             assertEquals(1L, report.from)
-            assertEquals(2L, report.to)
-            assertEquals(2L, EncryptedDatabase.userVersion(it.driver))
+            assertEquals(3L, report.to)
+            assertEquals(3L, EncryptedDatabase.userVersion(it.driver))
             assertEquals(listOf("v1.row"), AuditLog(it.database, clock).recent().map { e -> e.action })
             assertEquals("5", it.database.settingsQueries.get("join.daily_limit").executeAsOne())
             assertFalse(PinLock(it.database, clock, AuditLog(it.database, clock), iterations = 1_000).isPinSet())
@@ -69,16 +69,52 @@ class MigrationTest {
     }
 
     @Test
+    fun `v2 to v3 adds health tables, keeps accounts and leaves a v2 backup`() {
+        val f = files(dir)
+        val key = newKey()
+        makeOld(f, key, version = 2)
+        EncryptedDatabase.connect(f.database, key).also {
+            it.execute(
+                null,
+                "INSERT INTO account (label, session_folder, created_at_ms, updated_at_ms) " +
+                    "VALUES ('Old account', 'telegram/account-1', 1, 1)",
+                0,
+            )
+            it.close()
+        }
+        openOk(f, key, clock).use { db ->
+            val report = checkNotNull(db.migration)
+            assertEquals(2L, report.from)
+            assertEquals(3L, report.to)
+            assertEquals("autopost-v2-20261218T100000Z.db", report.backup.fileName.toString())
+            assertEquals(listOf("Old account"), db.database.accountQueries.selectActive().executeAsList().map { it.label })
+            assertEquals(
+                100,
+                AccountHealthRepository(
+                    db.database,
+                    AccountRepository(db.database, clock, AuditLog(db.database, clock)),
+                    clock,
+                    AuditLog(db.database, clock),
+                ).score(1),
+            )
+        }
+    }
+
+    @Test
     fun `a migrated database has exactly the schema of a new one`() {
         val key = newKey()
         val migrated = files(dir.resolve("m"))
-        makeV1(migrated, key)
+        makeOld(migrated, key)
+        val migratedFromV2 = files(dir.resolve("m2"))
+        makeOld(migratedFromV2, key, version = 2)
         val fresh = files(dir.resolve("f"))
 
         fun schemaOf(f: DatabaseFiles): List<String> = openOk(f, key, clock).use { db ->
             db.driver.queryStrings("SELECT type || ' ' || name || ' ' || sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name")
                 .map { it.replace(Regex("\\s+"), " ").trim() }
         }
-        assertEquals(schemaOf(fresh), schemaOf(migrated))
+        val expected = schemaOf(fresh)
+        assertEquals(expected, schemaOf(migrated))
+        assertEquals(expected, schemaOf(migratedFromV2))
     }
 }

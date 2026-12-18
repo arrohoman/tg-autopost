@@ -1,10 +1,16 @@
 package autopost.desktop
 
+import autopost.core.data.AccountCard
+import autopost.core.data.AccountHealthRepository
+import autopost.core.data.AccountLimitReached
 import autopost.core.data.AccountRecord
 import autopost.core.data.AccountRepository
+import autopost.core.data.ResumeResult
 import autopost.core.domain.AccountAuthStatus
 import autopost.core.domain.BuildProfile
+import autopost.core.domain.HealthEventType
 import autopost.core.domain.Outcome
+import autopost.core.domain.PauseReason
 import autopost.core.domain.SignInStep
 import autopost.core.domain.TelegramEnvironment
 import autopost.core.domain.flatMap
@@ -26,13 +32,18 @@ import autopost.telegram.TdLoadError
 import autopost.telegram.TdlibConfig
 import autopost.telegram.TelegramSignIn
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.io.path.exists
 
 /** Why a sign-in could not start. */
 sealed interface SignInStartProblem {
@@ -45,6 +56,25 @@ sealed interface SignInStartProblem {
 
 enum class ApiKeyProblem { BAD_API_ID, BAD_API_HASH, NOT_SAVED }
 
+enum class RemoveProblem {
+    /** The account could not be signed out on Telegram. Nothing was deleted. */
+    LOGOUT_FAILED,
+
+    /** The account's folder is not inside the app's own telegram folder, so it is never touched. */
+    UNSAFE_FOLDER,
+
+    /** Files are still in use. Nothing else was changed; try again. */
+    FOLDER_NOT_DELETED,
+    NOT_FOUND,
+}
+
+sealed interface RemoveResult {
+    /** [loggedOut] is false when the person chose to remove the account without signing it out on Telegram. */
+    data class Removed(val loggedOut: Boolean) : RemoveResult
+
+    data class Failed(val reason: RemoveProblem) : RemoveResult
+}
+
 /**
  * The app's Telegram side: one TDLib client per account, each with its own folder and DPAPI-protected
  * database key. Dev builds always use Telegram's test DC (guardrail 12).
@@ -55,16 +85,23 @@ class TelegramService(
     services: AppServices,
     private val appVersion: String,
     private val loadEngine: () -> Outcome<TdJsonEngine, TdLoadError> = ::loadBundledTdjson,
+    private val logoutWaitMs: Long = LOGOUT_WAIT_MS,
 ) : AutoCloseable {
     private val secrets: SecretStore = services.secrets
     private val accounts: AccountRepository = services.accounts
+    private val health: AccountHealthRepository = services.health
     private val logs: Logs = services.logs
     private val scope: CoroutineScope = services.scope
     private val log = logs.logger(LogChannel.TDLIB, "telegram")
     private var runtime: TdJsonRuntime? = null
     private val sessions = mutableMapOf<Long, TelegramSignIn>()
-    private val _accountList = MutableStateFlow(accounts.all())
-    val accountList: StateFlow<List<AccountRecord>> = _accountList.asStateFlow()
+    private val _cards = MutableStateFlow(health.cards())
+
+    /** What the account cards show: status, health, groups, posts today and the last warning. */
+    val cards: StateFlow<List<AccountCard>> = _cards.asStateFlow()
+
+    /** The same accounts without their cards. Always in step with [cards]: both come from one snapshot. */
+    val accountList: Flow<List<AccountRecord>> = cards.map { list -> list.map { it.account } }
 
     val usesTestDc: Boolean get() = TelegramEnvironment.useTestDc(profile, wantsTestDc = false)
 
@@ -80,10 +117,68 @@ class TelegramService(
         return if (saved) null else ApiKeyProblem.NOT_SAVED
     }
 
-    fun addAccount(): AccountRecord {
+    fun addAccount(): Outcome<AccountRecord, AccountLimitReached> {
         val label = "Account ${accounts.all().size + 1}"
         return accounts.add(label, LOCAL_USER) { id -> AccountFolder.forAccount(telegramRoot, id).root.toString() }
             .also { refresh() }
+    }
+
+    fun pauseAccount(accountId: Long) {
+        health.pause(accountId, PauseReason.OWNER, LOCAL_USER)
+        refresh()
+    }
+
+    /** Only a person resumes an account, and not while its health score is below the pause line. */
+    fun resumeAccount(accountId: Long): ResumeResult = health.resume(accountId, LOCAL_USER).also { refresh() }
+
+    /** Records a warning (a limit, a removal, an admin deletion). It may pause the account. */
+    fun recordWarning(accountId: Long, type: HealthEventType, detail: String) {
+        health.record(accountId, type, detail, actor = "telegram")
+        refresh()
+    }
+
+    /**
+     * Signs the account out on Telegram, closes its client, deletes its folder and its database key, and marks it
+     * removed. If it cannot be signed out, nothing is deleted unless [allowWithoutLogout] says the person accepts that
+     * the session then stays active on Telegram until they end it in an official app (Settings, Devices).
+     */
+    suspend fun removeAccount(accountId: Long, allowWithoutLogout: Boolean = false): RemoveResult {
+        val account = accounts.byId(accountId) ?: return RemoveResult.Failed(RemoveProblem.NOT_FOUND)
+        val folder = Path.of(account.sessionFolder).toAbsolutePath().normalize()
+        val root = telegramRoot.toAbsolutePath().normalize()
+        // Never delete anything that is not an account folder under our own telegram folder.
+        if (folder == root || !folder.startsWith(root)) return RemoveResult.Failed(RemoveProblem.UNSAFE_FOLDER)
+
+        val loggedOut = endSession(account)
+        return when {
+            !loggedOut && !allowWithoutLogout -> RemoveResult.Failed(RemoveProblem.LOGOUT_FAILED)
+            !deleteFolder(folder) -> RemoveResult.Failed(RemoveProblem.FOLDER_NOT_DELETED)
+            else -> {
+                secrets.delete(SecretName.tdlibDatabaseKey(accountId))
+                accounts.markRemoved(accountId, LOCAL_USER)
+                log.info("Account $accountId removed (signed out on Telegram: $loggedOut)")
+                refresh()
+                RemoveResult.Removed(loggedOut)
+            }
+        }
+    }
+
+    /** Removes every account, for uninstalling. Goes on past a failure; the result says what happened to each. */
+    suspend fun removeAllAccounts(allowWithoutLogout: Boolean): Map<Long, RemoveResult> =
+        accounts.all().associate { it.id to removeAccount(it.id, allowWithoutLogout) }
+
+    /** True when the account's session is over on Telegram's side, or never existed. */
+    private suspend fun endSession(account: AccountRecord): Boolean {
+        val wasSignedIn = account.status == AccountAuthStatus.READY.name
+        val session = sessions[account.id] ?: if (wasSignedIn) (signIn(account.id) as? Outcome.Ok)?.value else null
+        if (wasSignedIn && session == null) return false
+        if (session == null) return true
+        if (wasSignedIn) {
+            session.logOut()
+            return withTimeoutOrNull(logoutWaitMs) { session.view.first { it.state.step == SignInStep.CLOSED } } != null
+        }
+        session.close()
+        return true
     }
 
     /** The account's live sign-in, or a new one on a fresh client. */
@@ -150,12 +245,15 @@ class TelegramService(
 
     private fun onStatus(accountId: Long, status: AccountAuthStatus) {
         accounts.setStatus(accountId, status.name, actor = if (status == AccountAuthStatus.SIGNED_OUT_ELSEWHERE) "telegram" else LOCAL_USER)
-        if (status == AccountAuthStatus.SIGNED_OUT_ELSEWHERE) log.warn("Account $accountId was signed out from elsewhere; paused")
+        if (status == AccountAuthStatus.SIGNED_OUT_ELSEWHERE) {
+            health.pause(accountId, PauseReason.SESSION_ENDED, "telegram")
+            log.warn("Account $accountId was signed out from elsewhere; paused")
+        }
         refresh()
     }
 
     private fun refresh() {
-        _accountList.value = accounts.all()
+        _cards.value = health.cards()
     }
 
     private fun runtime(): Outcome<TdJsonRuntime, SignInStartProblem> {
@@ -191,4 +289,13 @@ fun loadBundledTdjson(): Outcome<TdJsonEngine, TdLoadError> {
         is Outcome.Ok -> Outcome.Ok(loaded.value)
         is Outcome.Err -> loaded
     }
+}
+
+private const val LOGOUT_WAIT_MS = 15_000L
+
+/** True when the folder is gone afterwards. A folder that was never there counts as gone. */
+internal fun deleteFolder(folder: Path): Boolean = try {
+    if (folder.exists()) folder.toFile().deleteRecursively() && !folder.exists() else true
+} catch (_: IOException) {
+    false
 }

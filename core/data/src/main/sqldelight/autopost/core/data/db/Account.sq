@@ -31,3 +31,12 @@ UPDATE account SET telegram_user_id = ?, updated_at_ms = ? WHERE id = ?;
 
 setFolder:
 UPDATE account SET session_folder = ?, updated_at_ms = ? WHERE id = ?;
+
+selectActive:
+SELECT * FROM account WHERE status != 'REMOVED' ORDER BY id;
+
+activeCount:
+SELECT count(*) FROM account WHERE status != 'REMOVED';
+
+markRemoved:
+UPDATE account SET status = 'REMOVED', telegram_user_id = NULL, updated_at_ms = ? WHERE id = ?;

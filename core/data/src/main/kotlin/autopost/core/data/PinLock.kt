@@ -37,9 +37,9 @@ class PinLock(
     private val audit: AuditLog,
     private val iterations: Int = PinHasher.ITERATIONS,
 ) {
-    fun isPinSet(): Boolean = db.appLockQueries.get().executeAsOneOrNull() != null
+    fun isPinSet(): Boolean = DbLock.run { db.appLockQueries.get().executeAsOneOrNull() != null }
 
-    fun unlock(pin: CharArray): UnlockResult {
+    fun unlock(pin: CharArray): UnlockResult = DbLock.run {
         val row = db.appLockQueries.get().executeAsOneOrNull() ?: return UnlockResult.NoPinSet
         val now = clock.instant()
         val lastFailure = row.last_failure_at_ms?.let(Instant::ofEpochMilli)
@@ -63,7 +63,7 @@ class PinLock(
         }
     }
 
-    fun setPin(newPin: CharArray, currentPin: CharArray?): SetPinResult {
+    fun setPin(newPin: CharArray, currentPin: CharArray?): SetPinResult = DbLock.run {
         PinRules.validate(String(newPin))?.let { return SetPinResult.Refused(it) }
         if (isPinSet()) {
             val check = currentPin?.let { unlock(it) } ?: UnlockResult.WrongPin(PinRules.FREE_ATTEMPTS)
