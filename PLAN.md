@@ -94,6 +94,7 @@ To save tokens, each sprint names the model that leads it. Sonnet 5.5 (`claude-s
   - [x] `FakeTdClient` state-machine tests, plus a scripted-engine test of the whole service
   - [x] The workflow's Windows build of `tdjson.dll` finished (run 50221985943); its SHA-256 (`805b7d48...1e52`, checked against the release's SHA256SUMS, the release notes and a hash computed here) is in `tdlib.properties`; the app build downloads the zip and refuses it if the hash differs; the packaged app loads it and its self-check verifies 1.8.72
   - [x] Real-TDLib tests (run in CI on Windows): the DLL reports 1.8.72, TDLib refuses a logout before it has its parameters, and a real client starts, waits for a phone number, closes on request and frees its files
+  - Manual check (2026-12-18, release build, the owner's own account on the real network, nothing posted): sign-in went WAIT_PHONE_NUMBER, WAIT_CODE, READY with no password step; the session, the database key, api_id and api_hash are kept encrypted (DPAPI); the logs hold step names only, no phone number or code. Not yet tried live: sign out, resume after a restart, and the stop states. This does not replace the test-DC item below.
   - [ ] A test account signs in and out on the test DC (needs the owner's api_id/api_hash and a 99966XYYYY test account as repository secrets; run the "Test DC sign-in" workflow)
   - [x] CI green on the commits after the shared-database race was fixed (the first Sprint 2 commit failed on Linux with `SQLITE_BUSY`; 7c45be1 and 718402c pass)
 
