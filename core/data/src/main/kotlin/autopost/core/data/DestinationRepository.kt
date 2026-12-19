@@ -294,6 +294,25 @@ class DestinationRepository(private val db: AutopostDatabase, private val clock:
         )
     }
 
+    /**
+     * A group a person just joined from Find groups: it becomes the joining account's destination at the Joined stage,
+     * paused until a permission record is on file (guardrail 1). A group another account already keeps never moves to
+     * this one (guardrail 4): false.
+     */
+    fun addJoined(accountId: Long, chat: JoinedChat, defaults: NewDestinationDefaults, actor: String): Boolean = DbLock.run {
+        db.transactionWithResult {
+            val existing = db.communityQueries.selectByChatId(chat.chatId).executeAsOneOrNull()
+            when {
+                existing == null -> add(accountId, chat, defaults, actor).let { true }
+                existing.account_id != accountId -> false
+                else -> q.setMembership(existing.id, 1, now()).let { true }
+            }
+        }
+    }
+
+    /** The account that keeps [chatId], if any account does. */
+    fun ownerOf(chatId: Long): Long? = DbLock.run { db.communityQueries.selectByChatId(chatId).executeAsOneOrNull()?.account_id }
+
     private fun add(accountId: Long, chat: JoinedChat, defaults: NewDestinationDefaults, actor: String) {
         val now = now()
         db.communityQueries.insert(accountId, chat.chatId, chat.title, chat.username, chat.kind.name, defaults.zone.id, now, now)

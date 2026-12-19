@@ -1,0 +1,73 @@
+-- v13 -> v14: finding and joining groups (Sprint 12). Found groups kept 7 days; join tries and admin requests are
+-- append-only, so every try counts toward the limits (guardrail 5).
+CREATE TABLE found_group (
+    chat_id INTEGER NOT NULL PRIMARY KEY,
+    title TEXT NOT NULL,
+    username TEXT,
+    kind TEXT NOT NULL,
+    members INTEGER,
+    description TEXT NOT NULL,
+    join_by_request INTEGER NOT NULL CHECK (join_by_request IN (0, 1)),
+    sources TEXT NOT NULL,
+    looked_up_at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX found_group_username ON found_group(username);
+
+CREATE TABLE join_try (
+    id INTEGER NOT NULL PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES account(id),
+    chat_id INTEGER NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('JOINED', 'REQUESTED', 'FLOOD_WAIT', 'TOO_MANY_CHANNELS', 'FAILED')),
+    detail TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    at_ms INTEGER NOT NULL
+);
+
+CREATE INDEX join_try_account ON join_try(account_id, at_ms);
+
+CREATE TRIGGER join_try_no_update BEFORE UPDATE ON join_try
+BEGIN
+    SELECT RAISE(ABORT, 'join tries are kept as they happened');
+END;
+
+CREATE TRIGGER join_try_no_delete BEFORE DELETE ON join_try
+BEGIN
+    SELECT RAISE(ABORT, 'join tries are kept as they happened');
+END;
+
+CREATE TABLE join_stop (
+    account_id INTEGER NOT NULL PRIMARY KEY REFERENCES account(id),
+    until_ms INTEGER NOT NULL
+);
+
+CREATE TABLE admin_request (
+    id INTEGER NOT NULL PRIMARY KEY,
+    community_id INTEGER NOT NULL REFERENCES community(id),
+    account_id INTEGER NOT NULL REFERENCES account(id),
+    kind TEXT NOT NULL CHECK (kind IN ('FIRST', 'FOLLOW_UP')),
+    admin_username TEXT NOT NULL,
+    text TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    sent_at_ms INTEGER NOT NULL,
+    UNIQUE (community_id, kind)
+);
+
+CREATE INDEX admin_request_account ON admin_request(account_id, sent_at_ms);
+
+CREATE TRIGGER admin_request_no_update BEFORE UPDATE ON admin_request
+BEGIN
+    SELECT RAISE(ABORT, 'admin requests are kept as they were sent');
+END;
+
+CREATE TRIGGER admin_request_no_delete BEFORE DELETE ON admin_request
+BEGIN
+    SELECT RAISE(ABORT, 'admin requests are kept as they were sent');
+END;
+
+CREATE TABLE admin_request_draft (
+    community_id INTEGER NOT NULL PRIMARY KEY REFERENCES community(id),
+    admin_username TEXT NOT NULL,
+    text TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+);

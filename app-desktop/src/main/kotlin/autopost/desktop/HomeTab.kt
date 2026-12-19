@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -34,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +60,7 @@ enum class HomeTab(val action: Action, val icon: ImageVector, val bottom: Boolea
     QUEUE(Action.VIEW_QUEUE, Icons.Outlined.Inbox),
     SCHEDULE(Action.VIEW_QUEUE, Icons.Outlined.CalendarMonth),
     COMMUNITIES(Action.MANAGE_DESTINATIONS, Icons.Outlined.Groups),
+    FIND(Action.FIND_GROUPS, Icons.Outlined.TravelExplore),
     PRODUCTS(Action.VIEW_QUEUE, Icons.Outlined.Inventory2),
     ACCOUNTS(Action.MANAGE_ACCOUNTS, Icons.AutoMirrored.Outlined.Send),
     AUDIT(Action.VIEW_AUDIT, Icons.AutoMirrored.Outlined.ListAlt),
@@ -135,7 +138,11 @@ private fun PageFor(tab: HomeTab?, launch: AppLaunch, services: AppServices, per
     when (tab) {
         HomeTab.QUEUE -> launch.approvals?.let { QueueSection(it, services, person) }
         HomeTab.SCHEDULE -> launch.schedule?.let { ScheduleSection(it, services, person) }
-        HomeTab.COMMUNITIES -> if (telegram != null && communities != null) CommunitiesSection(communities, telegram)
+        HomeTab.COMMUNITIES -> if (telegram != null && communities != null) {
+            val requests = remember(person) { GroupSearchService(services, telegram, { person }) }
+            CompositionLocalProvider(LocalAdminRequests provides requests) { CommunitiesSection(communities, telegram) }
+        }
+        HomeTab.FIND -> telegram?.let { FindGroupsSection(services, it, person) }
         HomeTab.PRODUCTS -> ProductsSection(services, person)
         HomeTab.ACCOUNTS -> telegram?.let { AccountsSection(it) }
         HomeTab.AUDIT -> AuditSection(services, person)

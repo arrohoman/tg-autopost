@@ -267,6 +267,7 @@ private fun PermissionTab(d: DestinationView, communities: CommunityService) {
         latest?.let { PermissionSummary(it, d.timeZone) } ?: Text(Strings["permission.state.none"])
     }
     SectionCard(Strings["permission.form.heading"], Strings["permission.form.help"]) { PermissionForm(d, communities) }
+    LocalAdminRequests.current?.takeIf { it.mayUse() }?.let { AdminRequestCard(d, it) { communities.reload() } }
 }
 
 @Composable

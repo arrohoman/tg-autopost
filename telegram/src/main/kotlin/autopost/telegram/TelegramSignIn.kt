@@ -79,6 +79,15 @@ class TelegramSignIn(
     )
     private var collector: Job? = null
 
+    /**
+     * New and changed messages, only from chats a search-bot press is waiting on ([watchedChats]); no other chat's
+     * messages are passed on (guardrail 10). Not replayed: a press subscribes before it sends, so it sees only its own answer.
+     */
+    internal val botUpdates = kotlinx.coroutines.flow.MutableSharedFlow<kotlinx.serialization.json.JsonObject>(
+        extraBufferCapacity = SEND_UPDATES_KEPT,
+    )
+    internal val watchedChats: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     fun start() {
         if (collector != null) return
         collector = scope.launch {
@@ -88,6 +97,7 @@ class TelegramSignIn(
                 }
                 TdOptions.captionLimit(update)?.let { _captionLimit.value = it }
                 if (update.type == "updateMessageSendSucceeded" || update.type == "updateMessageSendFailed") sendUpdates.tryEmit(update)
+                if (update.type in BOT_UPDATE_TYPES && BotUpdates.chatOf(update) in watchedChats) botUpdates.tryEmit(update)
             }
         }
         // TDLib starts a client on its first request; the reply is not needed.
@@ -241,6 +251,7 @@ class TelegramSignIn(
     private companion object {
         const val CLOSE_TIMEOUT_MS = 10_000L
         const val SEND_UPDATES_KEPT = 64
+        val BOT_UPDATE_TYPES = setOf("updateNewMessage", "updateMessageContent")
     }
 }
 

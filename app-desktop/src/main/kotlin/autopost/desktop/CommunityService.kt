@@ -191,6 +191,9 @@ class CommunityService(
         return captured
     }
 
+    /** Reads the list again, after a change made elsewhere (an admin request moved a group's stage). */
+    fun reload() = refreshList()
+
     private fun refreshList() {
         _destinations.value = repo.list()
     }

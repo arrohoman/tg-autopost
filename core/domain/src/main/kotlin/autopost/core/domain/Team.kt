@@ -21,6 +21,9 @@ enum class Action(val ownerOnly: Boolean = false) {
     MANAGE_DESTINATIONS,
     MANAGE_PRODUCTS,
     SCHEDULE,
+
+    /** Find groups, join them one press at a time, and write to their admins (Sprint 12). Owner only by default. */
+    FIND_GROUPS,
     EDIT_SETTINGS(ownerOnly = true),
     MANAGE_TEAM(ownerOnly = true),
     AUTO_APPROVE(ownerOnly = true),
