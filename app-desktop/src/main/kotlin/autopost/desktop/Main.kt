@@ -1,36 +1,19 @@
 package autopost.desktop
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
-import autopost.core.domain.Action
 import autopost.core.domain.BuildProfile
 import autopost.core.domain.DryRunPolicy
 import autopost.core.domain.Person
-import autopost.core.domain.Role
-import autopost.core.domain.TeamPermissions
 import autopost.core.logging.LogChannel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -150,7 +133,7 @@ private fun installCrashLogging(services: AppServices) {
 }
 
 /** What main() worked out before the UI starts. */
-private class AppLaunch(
+internal class AppLaunch(
     val profile: BuildProfile,
     val dryRunForced: Boolean,
     val startup: StartupResult,
@@ -167,7 +150,7 @@ private class AppLaunch(
 }
 
 /** The services built once the database is open. */
-private class AppParts(
+internal class AppParts(
     val telegram: TelegramService?,
     val communities: CommunityService?,
     val approvals: Approvals?,
@@ -176,24 +159,14 @@ private class AppParts(
 )
 
 /** What runs in the background: the approval bot, the scheduler, and the live gate they share. */
-private class Runners(val bot: BotRunner?, val schedule: SchedulerRunner?, val gate: LiveGate)
-
-/** The home tabs, each shown only to someone whose role allows its [action]. */
-private enum class HomeTab(val action: Action) {
-    QUEUE(Action.VIEW_QUEUE),
-    SCHEDULE(Action.VIEW_QUEUE),
-    ACCOUNTS(Action.MANAGE_ACCOUNTS),
-    COMMUNITIES(Action.MANAGE_DESTINATIONS),
-    AUDIT(Action.VIEW_AUDIT),
-    SETTINGS(Action.EDIT_SETTINGS),
-}
+internal class Runners(val bot: BotRunner?, val schedule: SchedulerRunner?, val gate: LiveGate)
 
 private fun runApp(launch: AppLaunch, activations: SharedFlow<Unit>, requestFocus: () -> Unit) {
     val profile = launch.profile
     val startup = launch.startup
     application(exitProcessOnExit = false) {
         val icon = remember { AppIcon() }
-        val windowState = rememberWindowState(size = DpSize(960.dp, 640.dp))
+        val windowState = rememberWindowState(size = startSize())
         val services = (startup as? StartupResult.Ready)?.services
         var locked by remember { mutableStateOf(services?.pinLock?.isPinSet() == true) }
         var pinSet by remember { mutableStateOf(services?.pinLock?.isPinSet() == true) }
@@ -217,12 +190,13 @@ private fun runApp(launch: AppLaunch, activations: SharedFlow<Unit>, requestFocu
             icon = icon,
         ) {
             LaunchedEffect(Unit) {
+                window.minimumSize = java.awt.Dimension(MIN_WIDTH, MIN_HEIGHT)
                 activations.collect {
                     windowState.isMinimized = false
                     window.bringToFront()
                 }
             }
-            MaterialTheme {
+            AppTheme {
                 when {
                     startup is StartupResult.Failed -> StartupErrorScreen(startup.messageKey, launch.paths.logs.toString())
                     services == null -> Unit
@@ -245,82 +219,17 @@ private fun runApp(launch: AppLaunch, activations: SharedFlow<Unit>, requestFocu
     }
 }
 
-@Composable
-private fun HomeScreen(
-    launch: AppLaunch,
-    services: AppServices,
-    person: Person,
-    pinSet: Boolean,
-    onPinSaved: () -> Unit,
-    onLock: () -> Unit,
-) {
-    var showPinDialog by remember { mutableStateOf(false) }
-    var notice by remember { mutableStateOf<String?>(null) }
-    var version by remember { mutableStateOf(0) }
-    val overrides = remember(person, version) { services.team.overrides() }
-    val tabs = HomeTab.entries.filter { TeamPermissions.allows(person, it.action, overrides) }
-    var tab by remember(person) { mutableStateOf(tabs.firstOrNull()) }
-    val telegram = launch.telegram
-    val communities = launch.communities
-    val approvals = launch.approvals
-    Column(modifier = Modifier.fillMaxSize()) {
-        if (launch.dryRunForced) DryRunBanner(launch.profile)
-        ScrollingColumn {
-            Text(Strings["home.heading"], style = MaterialTheme.typography.headlineSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(Strings.format("home.signedInAs", person.name, Strings["role.${person.role.name}"]))
-                if (pinSet) TextButton(onClick = onLock) { Text(Strings["lock.now"]) }
-            }
-            if (person.role == Role.OWNER) {
-                OutlinedButton(onClick = { showPinDialog = true }) {
-                    Text(if (pinSet) Strings["pin.change"] else Strings["pin.set"])
-                }
-            }
-            notice?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                tabs.forEach { t ->
-                    if (t == tab) {
-                        Button(onClick = {}) { Text(Strings["tabs.${t.name.lowercase()}"]) }
-                    } else {
-                        OutlinedButton(onClick = { tab = t }) { Text(Strings["tabs.${t.name.lowercase()}"]) }
-                    }
-                }
-            }
-            when (tab) {
-                HomeTab.QUEUE -> approvals?.let { QueueSection(it, services, person) }
-                HomeTab.SCHEDULE -> launch.schedule?.let { ScheduleSection(it, services, person) }
-                HomeTab.ACCOUNTS -> telegram?.let { AccountsSection(it) }
-                HomeTab.COMMUNITIES -> if (telegram != null && communities != null) CommunitiesSection(communities, telegram)
-                HomeTab.AUDIT -> AuditSection(services, person)
-                HomeTab.SETTINGS -> SettingsSection(services, person, pinSet, launch.bot) { version++ }
-                null -> Text(Strings["home.nothing"])
-            }
-        }
-    }
-    if (showPinDialog) {
-        PinDialog(services.pinLock, services.io, changing = pinSet) { saved ->
-            showPinDialog = false
-            if (saved) {
-                services.log.info("App PIN saved")
-                notice = Strings["pin.dialog.done"]
-                onPinSaved()
-            }
-        }
-    }
+private const val MIN_WIDTH = 1040
+private const val MIN_HEIGHT = 640
+
+/** 1280 by 820, or smaller so the whole window fits on a small screen above the taskbar. */
+private fun startSize(): DpSize {
+    val free = runCatching { java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds }.getOrNull()
+    val width = free?.width?.minus(SCREEN_MARGIN)?.coerceAtMost(START_WIDTH) ?: START_WIDTH
+    val height = free?.height?.minus(SCREEN_MARGIN)?.coerceAtMost(START_HEIGHT) ?: START_HEIGHT
+    return DpSize(width.dp, height.dp)
 }
 
-@Composable
-private fun DryRunBanner(profile: BuildProfile) {
-    Surface(color = MaterialTheme.colorScheme.tertiaryContainer, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)) {
-            Text(Strings["banner.dryRun"], color = MaterialTheme.colorScheme.onTertiaryContainer)
-            if (profile == BuildProfile.DEV) {
-                Text(
-                    Strings["banner.dryRun.dev"],
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-        }
-    }
-}
+private const val START_WIDTH = 1280
+private const val START_HEIGHT = 820
+private const val SCREEN_MARGIN = 24

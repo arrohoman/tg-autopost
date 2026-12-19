@@ -1,16 +1,24 @@
 package autopost.desktop
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -21,6 +29,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -79,22 +92,45 @@ fun LockScreen(services: AppServices, onUnlocked: (Person) -> Unit) {
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.width(360.dp)) {
-            Text(Strings["lock.title"], style = MaterialTheme.typography.headlineSmall)
-            if (members.isNotEmpty()) {
-                Text(Strings["lock.who"])
-                Choice(Strings["lock.owner"], who == null) { who = null }
-                members.forEach { m ->
-                    Choice(Strings.format("lock.member", m.name, Strings["role.${m.role.name}"]), who?.id == m.id) { who = m }
+    Box(modifier = Modifier.fillMaxSize().background(LocalStatusColors.current.canvas), contentAlignment = Alignment.Center) {
+        Surface(
+            modifier = Modifier.width(400.dp),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(modifier = Modifier.padding(28.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Icon(
+                    Icons.Outlined.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(32.dp),
+                )
+                Text(Strings["lock.title"], style = MaterialTheme.typography.headlineSmall)
+                if (members.isNotEmpty()) {
+                    Text(
+                        Strings["lock.who"],
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        ListRow(Strings["lock.owner"], selected = who == null, onClick = { who = null })
+                        members.forEach { m ->
+                            ListRow(m.name, Strings["role.${m.role.name}"], selected = who?.id == m.id, onClick = { who = m })
+                        }
+                    }
                 }
+                Text(
+                    Strings["lock.prompt"],
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                PinField(Strings["lock.pin"], pin, onChange = { pin = it }, onDone = ::submit)
+                Button(onClick = ::submit, enabled = !busy && pin.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
+                    Text(if (busy) Strings["lock.checking"] else Strings["lock.unlock"])
+                }
+                message?.let { Banner(it, tone = Tone.DANGER) }
             }
-            Text(Strings["lock.prompt"])
-            PinField(Strings["lock.pin"], pin, onChange = { pin = it }, onDone = ::submit)
-            Button(onClick = ::submit, enabled = !busy && pin.isNotEmpty()) {
-                Text(if (busy) Strings["lock.checking"] else Strings["lock.unlock"])
-            }
-            message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
     }
 }
@@ -145,7 +181,7 @@ fun PinDialog(pinLock: PinLock, io: CoroutineDispatcher, changing: Boolean, onCl
                 if (changing) PinField(Strings["pin.dialog.current"], current, { current = it }, onDone = {})
                 PinField(Strings["pin.dialog.new"], first, { first = it }, onDone = {})
                 PinField(Strings["pin.dialog.repeat"], second, { second = it }, onDone = ::save)
-                message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                message?.let { Banner(it, tone = Tone.DANGER) }
             }
         },
         confirmButton = { Button(onClick = ::save, enabled = !busy && first.isNotEmpty()) { Text(Strings["pin.dialog.save"]) } },
@@ -155,10 +191,11 @@ fun PinDialog(pinLock: PinLock, io: CoroutineDispatcher, changing: Boolean, onCl
 
 @Composable
 fun StartupErrorScreen(messageKey: String, logsDir: String) {
-    Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(Strings["startup.title"], style = MaterialTheme.typography.headlineSmall)
-        Text(Strings[messageKey], style = MaterialTheme.typography.bodyLarge)
-        Text(Strings.format("startup.logs", logsDir), style = MaterialTheme.typography.bodySmall)
+    Box(modifier = Modifier.fillMaxSize().background(LocalStatusColors.current.canvas).padding(40.dp)) {
+        SectionCard(Strings["startup.title"]) {
+            Banner(Strings[messageKey], tone = Tone.DANGER)
+            Text(Strings.format("startup.logs", logsDir), style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 
@@ -172,6 +209,15 @@ internal fun PinField(label: String, value: String, onChange: (String) -> Unit, 
         visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
         keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { onDone() }),
+        modifier = Modifier.fillMaxWidth().onPreviewKeyEvent { e ->
+            // Enter unlocks or saves, so a PIN can be typed without reaching for the mouse.
+            if (e.type == KeyEventType.KeyDown && (e.key == Key.Enter || e.key == Key.NumPadEnter)) {
+                onDone()
+                true
+            } else {
+                false
+            }
+        },
     )
 }
 

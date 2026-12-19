@@ -1,9 +1,19 @@
 package autopost.desktop
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -14,7 +24,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import autopost.core.data.Post
@@ -66,57 +75,75 @@ fun ScheduleSection(runner: SchedulerRunner, services: AppServices, person: Pers
         version++
     }
 
-    Text(Strings["schedule.help"], style = MaterialTheme.typography.bodySmall)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { version++ }) { Text(Strings["schedule.refresh"]) }
-        OutlinedButton(onClick = { offUi.run({ scheduler.planSlots() }) { testRun = it } }) { Text(Strings["schedule.testRun"]) }
-    }
-    message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
-
-    testRun?.let { slots ->
-        Text(Strings.format("schedule.testRun.title", slots.size), style = MaterialTheme.typography.titleSmall)
-        if (slots.isEmpty()) Text(Strings["schedule.testRun.none"])
-        slots.take(MAX_ROWS).forEach { s ->
-            Text(
-                "${time(s.slot)}  ${names[s.destinationId].orEmpty()}  ·  ${products[s.productId].orEmpty()}",
-                style = MaterialTheme.typography.bodySmall,
-            )
+    fun drop(p: Post) = offUi.run({ scheduler.dropProduct(p.productId, person, overrides) }) { r ->
+        message = when (r) {
+            is Outcome.Ok -> Strings.format("schedule.dropped", r.value)
+            is Outcome.Err -> Strings["schedule.refusal.${r.error.name}"]
         }
+        version++
     }
 
-    if (waiting.isNotEmpty()) {
-        Text(Strings["schedule.waiting"], style = MaterialTheme.typography.titleSmall)
-        waiting.forEach { p ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                PostLine(p, names, products)
-                if (canSchedule) {
-                    TextButton(onClick = { act { scheduler.replanNext(p.id, person, overrides) } }) { Text(Strings["schedule.replan"]) }
-                    TextButton(onClick = { act { scheduler.cancel(p.id, person, overrides) } }) { Text(Strings["schedule.cancel"]) }
+    ScrollingColumn(spacing = 16.dp) {
+        PageHeader(Strings["tabs.schedule"], Strings["schedule.help"]) {
+            OutlinedButton(onClick = { offUi.run({ scheduler.planSlots() }) { testRun = it } }) {
+                Icon(Icons.Outlined.Science, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(Strings["schedule.testRun"])
+            }
+            OutlinedButton(onClick = { version++ }) {
+                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(Strings["schedule.refresh"])
+            }
+        }
+        message?.let { Banner(it, tone = Tone.INFO) }
+
+        testRun?.let { slots ->
+            SectionCard(Strings.format("schedule.testRun.title", slots.size), Strings["schedule.testRun.subtitle"], trailing = {
+                TextButton(onClick = { testRun = null }) { Text(Strings["schedule.testRun.close"]) }
+            }) {
+                if (slots.isEmpty()) Text(Strings["schedule.testRun.none"], style = MaterialTheme.typography.bodyMedium)
+                slots.take(MAX_ROWS).forEach { s ->
+                    ListRow(
+                        "${time(s.slot)}  ${names[s.destinationId].orEmpty()}",
+                        products[s.productId].orEmpty(),
+                        leading = Icons.Outlined.Schedule,
+                    )
                 }
             }
         }
-    }
 
-    Text(Strings["schedule.calendar"], style = MaterialTheme.typography.titleSmall)
-    if (upcoming.isEmpty()) Text(Strings["schedule.empty"])
-    upcoming.groupBy { it.slot.atZone(ZoneId.systemDefault()).toLocalDate() }.forEach { (day, list) ->
-        Text(DAY.format(day), style = MaterialTheme.typography.labelLarge)
-        list.forEach { p ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                PostLine(p, names, products)
-                if (canSchedule && p.state in OPEN) {
-                    TextButton(onClick = { act { scheduler.push(p.id, person, overrides) } }) { Text(Strings["schedule.push"]) }
-                    TextButton(onClick = { act { scheduler.skip(p.id, person, overrides) } }) { Text(Strings["schedule.skip"]) }
-                    TextButton(onClick = { act { scheduler.hold(p.id, person, overrides) } }) { Text(Strings["schedule.hold"]) }
-                    TextButton(onClick = {
-                        offUi.run({ scheduler.dropProduct(p.productId, person, overrides) }) { r ->
-                            message = when (r) {
-                                is Outcome.Ok -> Strings.format("schedule.dropped", r.value)
-                                is Outcome.Err -> Strings["schedule.refusal.${r.error.name}"]
-                            }
-                            version++
+        if (waiting.isNotEmpty()) {
+            SectionCard(Strings["schedule.waiting"], Strings["schedule.waiting.subtitle"]) {
+                waiting.forEach { p ->
+                    PostRow(p, names, products) {
+                        if (canSchedule) {
+                            TextButton(onClick = {
+                                act { scheduler.replanNext(p.id, person, overrides) }
+                            }) { Text(Strings["schedule.replan"]) }
+                            TextButton(onClick = { act { scheduler.cancel(p.id, person, overrides) } }) { Text(Strings["schedule.cancel"]) }
                         }
-                    }) { Text(Strings["schedule.drop"]) }
+                    }
+                }
+            }
+        }
+
+        if (upcoming.isEmpty()) {
+            EmptyState(Icons.Outlined.CalendarMonth, Strings["schedule.empty"], Strings["schedule.empty.body"])
+        }
+        upcoming.groupBy { it.slot.atZone(ZoneId.systemDefault()).toLocalDate() }.forEach { (day, list) ->
+            SectionCard(DAY.format(day), Strings.format("schedule.day.count", list.size)) {
+                list.forEach { p ->
+                    PostRow(p, names, products) {
+                        if (canSchedule && p.state in OPEN) {
+                            PostMenu(
+                                onPush = { act { scheduler.push(p.id, person, overrides) } },
+                                onSkip = { act { scheduler.skip(p.id, person, overrides) } },
+                                onHold = { act { scheduler.hold(p.id, person, overrides) } },
+                                onDrop = { drop(p) },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -124,15 +151,46 @@ fun ScheduleSection(runner: SchedulerRunner, services: AppServices, person: Pers
 }
 
 @Composable
-private fun PostLine(p: Post, names: Map<Long, String>, products: Map<Long, String>) {
-    Column(modifier = Modifier.width(520.dp)) {
-        Text("${time(p.slot)}  ${names[p.destinationId].orEmpty()}  ·  ${products[p.productId].orEmpty()}")
-        Text(
-            Strings["postState.${p.state.name}"] + (if (p.dryRun) Strings["schedule.dryRun"] else "") +
-                (p.reason?.let { " · " + (runCatching { Strings["hold.$it"] }.getOrDefault(it)) } ?: ""),
-            style = MaterialTheme.typography.bodySmall,
-        )
+private fun PostRow(p: Post, names: Map<Long, String>, products: Map<Long, String>, actions: @Composable () -> Unit) {
+    val reason = p.reason?.let { runCatching { Strings["hold.$it"] }.getOrDefault(it) }
+    ListRow(
+        title = "${time(p.slot)}  ${names[p.destinationId].orEmpty()}",
+        subtitle = listOfNotNull(products[p.productId], reason).joinToString(" · "),
+        leading = Icons.Outlined.Schedule,
+    ) {
+        if (p.dryRun) StatusBadge(Strings["mode.dryRun"])
+        StatusBadge(Strings["postState.${p.state.name}"], toneOf(p.state))
+        actions()
     }
+}
+
+@Composable
+private fun PostMenu(onPush: () -> Unit, onSkip: () -> Unit, onHold: () -> Unit, onDrop: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) { Icon(Icons.Outlined.MoreHoriz, contentDescription = Strings["schedule.actions"]) }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            listOf(
+                Strings["schedule.push"] to onPush,
+                Strings["schedule.skip"] to onSkip,
+                Strings["schedule.hold"] to onHold,
+                Strings["schedule.drop"] to onDrop,
+            ).forEach { (label, action) ->
+                DropdownMenuItem(text = { Text(label) }, onClick = {
+                    open = false
+                    action()
+                })
+            }
+        }
+    }
+}
+
+private fun toneOf(state: PostState): Tone = when (state) {
+    PostState.SENT, PostState.CLOSED -> Tone.SUCCESS
+    PostState.PLANNED, PostState.QUEUED, PostState.FILLED, PostState.SENDING -> Tone.INFO
+    PostState.HELD, PostState.MISSED, PostState.UNKNOWN -> Tone.WARNING
+    PostState.FAILED -> Tone.DANGER
+    PostState.SKIPPED, PostState.EXPIRED, PostState.CANCELLED -> Tone.NEUTRAL
 }
 
 // Display only: times in the PC's own zone. Logic stays in UTC and each destination's zone.

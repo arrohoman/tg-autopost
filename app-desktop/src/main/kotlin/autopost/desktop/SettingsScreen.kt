@@ -1,11 +1,20 @@
 package autopost.desktop
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -59,23 +68,21 @@ fun SettingsSection(services: AppServices, person: Person, ownerPinSet: Boolean,
         return
     }
     var page by remember { mutableStateOf(SettingsPage.TEAM) }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SettingsPage.entries.forEach { p ->
-            if (p == page) {
-                Button(onClick = {}) { Text(Strings["settings.page.${p.name}"]) }
-            } else {
-                OutlinedButton(onClick = { page = p }) { Text(Strings["settings.page.${p.name}"]) }
+    val pages = SettingsPage.entries.filter { it != SettingsPage.BOT || bot != null }
+    ScrollingColumn(spacing = 16.dp) {
+        PageHeader(Strings["tabs.settings"], Strings["settings.subtitle"])
+        SegmentedTabs(pages, page, { Strings["settings.page.${it.name}"] }) { page = it }
+        SectionCard(Strings["settings.page.${page.name}"]) {
+            when (page) {
+                SettingsPage.TEAM -> TeamPage(services, person, ownerPinSet, onChanged)
+                SettingsPage.PERMISSIONS -> PermissionsPage(services, person, onChanged)
+                SettingsPage.DEFAULTS -> DefaultsPage(services, person)
+                SettingsPage.POSTS -> PostsPage(services, person)
+                SettingsPage.AI -> AiPage(services, person)
+                SettingsPage.GLOSSARY -> GlossaryPage(services, person)
+                SettingsPage.BOT -> if (bot != null) BotPage(services, person, bot)
             }
         }
-    }
-    when (page) {
-        SettingsPage.TEAM -> TeamPage(services, person, ownerPinSet, onChanged)
-        SettingsPage.PERMISSIONS -> PermissionsPage(services, person, onChanged)
-        SettingsPage.DEFAULTS -> DefaultsPage(services, person)
-        SettingsPage.POSTS -> PostsPage(services, person)
-        SettingsPage.AI -> AiPage(services, person)
-        SettingsPage.GLOSSARY -> GlossaryPage(services, person)
-        SettingsPage.BOT -> if (bot != null) BotPage(services, person, bot)
     }
 }
 
@@ -94,9 +101,9 @@ private fun TeamPage(services: AppServices, owner: Person, ownerPinSet: Boolean,
         onChanged()
     }
 
-    Text(Strings["team.help"], style = MaterialTheme.typography.bodySmall)
-    if (!ownerPinSet) Text(Strings["team.ownerPinFirst"], color = MaterialTheme.colorScheme.error)
-    message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+    Text(Strings["team.help"], style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (!ownerPinSet) Banner(Strings["team.ownerPinFirst"], tone = Tone.WARNING)
+    message?.let { Banner(it, tone = Tone.INFO) }
     members.forEach { m -> MemberCard(m, services, owner, onPin = { pinFor = m }, onChange = ::changed) }
     Button(enabled = ownerPinSet, onClick = { adding = true }) { Text(Strings["team.add"]) }
     if (adding) {
@@ -130,16 +137,20 @@ private fun MemberCard(m: TeamMember, services: AppServices, owner: Person, onPi
     val offUi = rememberOffUi(services)
     var languages by remember(m.id, m.scope) { mutableStateOf(m.scope.languages?.sorted()?.joinToString(", ").orEmpty()) }
     var types by remember(m.id, m.scope) { mutableStateOf(m.scope.productTypes ?: ProductType.entries.toSet()) }
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(
-            Strings.format(
-                "team.member",
-                m.name,
-                Strings["role.${m.role.name}"],
-                if (m.active) Strings["team.active"] else Strings["team.inactive"],
-            ),
-            style = MaterialTheme.typography.titleSmall,
-        )
+    Column(
+        modifier = Modifier.fillMaxWidth().border(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant,
+            MaterialTheme.shapes.medium,
+        ).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Initials(m.name)
+            Text(m.name, style = MaterialTheme.typography.titleSmall)
+            StatusBadge(Strings["role.${m.role.name}"], Tone.INFO)
+            StatusBadge(if (m.active) Strings["team.active"] else Strings["team.inactive"], if (m.active) Tone.SUCCESS else Tone.NEUTRAL)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             listOf(Role.MODERATOR, Role.STAFF).forEach { r ->
                 Choice(Strings["role.${r.name}"], m.role == r) {
@@ -486,23 +497,67 @@ fun AuditSection(services: AppServices, person: Person) {
     val entries = remember { services.audit.recent(AUDIT_SHOWN) }
     var message by remember { mutableStateOf<String?>(null) }
     val offUi = rememberOffUi(services)
-    if (TeamPermissions.allows(person, Action.EXPORT_AUDIT, overrides)) {
-        OutlinedButton(onClick = {
-            val target = chooseCsvFile() ?: return@OutlinedButton
-            offUi.run({
-                runCatching {
-                    Files.writeString(target, AuditCsv.write(services.audit.all()))
-                    services.audit.append(person.id, "audit.exported", "audit_log", target.fileName.toString())
-                    Strings.format("audit.exported", target.toString())
-                }.getOrElse { Strings["audit.exportFailed"] }
-            }) { message = it }
-        }) { Text(Strings["audit.export"]) }
-    }
-    message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
-    entries.forEach { e ->
-        Text("${e.at} · ${e.actor} · ${e.action} · ${e.subject} · ${e.detail}", style = MaterialTheme.typography.bodySmall)
+    ScrollingColumn(spacing = 16.dp) {
+        PageHeader(Strings["tabs.audit"], Strings.format("audit.subtitle", entries.size)) {
+            if (TeamPermissions.allows(person, Action.EXPORT_AUDIT, overrides)) {
+                OutlinedButton(onClick = {
+                    val target = chooseCsvFile() ?: return@OutlinedButton
+                    offUi.run({
+                        runCatching {
+                            Files.writeString(target, AuditCsv.write(services.audit.all()))
+                            services.audit.append(person.id, "audit.exported", "audit_log", target.fileName.toString())
+                            Strings.format("audit.exported", target.toString())
+                        }.getOrElse { Strings["audit.exportFailed"] }
+                    }) { message = it }
+                }) {
+                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(Strings["audit.export"])
+                }
+            }
+        }
+        message?.let { Banner(it, tone = Tone.INFO) }
+        SectionCard {
+            AuditHeaderRow()
+            entries.forEach { e ->
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        AUDIT_TIME.format(e.at.atZone(java.time.ZoneId.systemDefault())),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.width(140.dp),
+                    )
+                    Text(e.actor, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(120.dp))
+                    Text(e.action, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(220.dp))
+                    Text(
+                        listOf(e.subject, e.detail).filter { it.isNotBlank() }.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
     }
 }
+
+@Composable
+private fun AuditHeaderRow() {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        listOf("audit.col.when" to 140.dp, "audit.col.who" to 120.dp, "audit.col.what" to 220.dp).forEach { (k, w) ->
+            Text(
+                Strings[k],
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.width(w),
+            )
+        }
+        Text(Strings["audit.col.detail"], style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+// Display only: the PC's own zone. Stored times stay in UTC.
+private val AUDIT_TIME: java.time.format.DateTimeFormatter = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
 private fun chooseCsvFile(): Path? {
     val dialog = FileDialog(null as Frame?, Strings["audit.export"], FileDialog.SAVE).apply { file = "autopost-audit.csv" }

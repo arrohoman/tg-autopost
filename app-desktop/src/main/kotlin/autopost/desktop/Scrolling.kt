@@ -7,14 +7,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Science
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,9 +21,14 @@ import androidx.compose.ui.unit.dp
 
 /** A column that scrolls, with a visible scroll bar on the right, as desktop users expect. */
 @Composable
-fun ScrollingColumn(padding: Dp = 24.dp, spacing: Dp = 12.dp, content: @Composable ColumnScope.() -> Unit) {
+fun ScrollingColumn(
+    modifier: Modifier = Modifier.fillMaxSize(),
+    padding: Dp = 24.dp,
+    spacing: Dp = 12.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val state = rememberScrollState()
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = modifier) {
         Column(
             modifier = Modifier.fillMaxSize().padding(
                 start = padding,
@@ -49,14 +52,5 @@ fun ScrollingColumn(padding: Dp = 24.dp, spacing: Dp = 12.dp, content: @Composab
  */
 @Composable
 internal fun TestServerWarning() {
-    Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                Strings["testServer.title"],
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                style = MaterialTheme.typography.titleSmall,
-            )
-            Text(Strings["testServer.body"], color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodySmall)
-        }
-    }
+    Banner(Strings["testServer.title"], Strings["testServer.body"], tone = Tone.DANGER, icon = Icons.Outlined.Science)
 }

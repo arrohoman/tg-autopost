@@ -3,16 +3,22 @@ package autopost.desktop
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.PauseCircle
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -24,8 +30,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import autopost.core.data.AccountCard
 import autopost.core.data.LastWarning
@@ -36,8 +40,6 @@ import autopost.core.domain.AccountLimits
 import autopost.core.domain.Outcome
 import autopost.core.domain.PauseReason
 import autopost.core.domain.PauseTransitions
-import autopost.core.domain.SignInState
-import autopost.telegram.SignInError
 import autopost.telegram.TelegramSignIn
 import kotlinx.coroutines.launch
 import java.time.ZoneOffset
@@ -80,9 +82,28 @@ fun AccountsSection(telegram: TelegramService) {
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(Strings["accounts.heading"], style = MaterialTheme.typography.titleMedium)
+    ScrollingColumn(spacing = 16.dp) {
+        PageHeader(Strings["tabs.accounts"], Strings["accounts.subtitle"]) {
+            OutlinedButton(onClick = { showKeys = true }) {
+                Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(Strings["accounts.apiKeys"])
+            }
+            Button(
+                onClick = { if (!telegram.apiKeys.saved()) showKeys = true else addAndOpen() },
+                enabled = cards.size < AccountLimits.MAX_ACCOUNTS,
+            ) {
+                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(Strings["accounts.add"])
+            }
+        }
         if (telegram.usesTestDc) TestServerWarning()
+        problem?.let { Banner(it, tone = Tone.DANGER) }
+        ApiKeysStatus(saved = telegram.apiKeys.saved())
+        if (cards.isEmpty()) {
+            EmptyState(Icons.Outlined.PersonAdd, Strings["accounts.empty.title"], Strings["accounts.empty.body"])
+        }
         cards.forEach { card ->
             AccountCardView(
                 card = card,
@@ -99,12 +120,6 @@ fun AccountsSection(telegram: TelegramService) {
                 },
             )
         }
-        AddAccountRow(
-            canAdd = cards.size < AccountLimits.MAX_ACCOUNTS,
-            onAdd = { if (!telegram.apiKeys.saved()) showKeys = true else addAndOpen() },
-            onKeys = { showKeys = true },
-        )
-        problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         UninstallSection(onRemoveAll = { dialog = AccountDialog.ConfirmRemoveAll })
     }
 
@@ -137,11 +152,13 @@ private fun AccountOverlays(
     dialog?.let { AccountDialogs(telegram, it, cards, onChange = onDialog) }
 }
 
+/** Says whether the api_id and api_hash are saved, so a person never has to guess. The values are never shown. */
 @Composable
-private fun AddAccountRow(canAdd: Boolean, onAdd: () -> Unit, onKeys: () -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = onAdd, enabled = canAdd) { Text(Strings["accounts.add"]) }
-        OutlinedButton(onClick = onKeys) { Text(Strings["accounts.apiKeys"]) }
+private fun ApiKeysStatus(saved: Boolean) {
+    if (saved) {
+        Banner(Strings["keys.status.saved"], tone = Tone.SUCCESS, icon = Icons.Outlined.CheckCircle)
+    } else {
+        Banner(Strings["keys.status.missing"], Strings["keys.status.missing.body"], tone = Tone.WARNING, icon = Icons.Outlined.Key)
     }
 }
 
@@ -172,47 +189,53 @@ private fun AccountCardView(
     onResume: () -> Unit,
 ) {
     val account = card.account
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.padding(12.dp).fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(account.label, style = MaterialTheme.typography.bodyLarge)
-                Text(statusText(account.status), style = MaterialTheme.typography.bodySmall)
-                Text(
-                    Strings.format("accounts.card.health", card.health),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = healthColor(card.health),
-                )
-                Text(Strings.format("accounts.card.counts", card.groups, card.postsToday), style = MaterialTheme.typography.bodySmall)
-                card.lastWarning?.let { Text(lastWarningText(it), style = MaterialTheme.typography.bodySmall) }
-                card.pause?.let {
-                    Text(
-                        Strings["accounts.pause.${it.reason.name}"],
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+    SectionCard {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Initials(account.label, size = 40.dp)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(account.label, style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusBadge(statusText(account.status), statusTone(account.status))
+                    StatusBadge(Strings.format("accounts.card.health", card.health), healthTone(card.health))
+                    card.pause?.let { StatusBadge(Strings["communities.paused"], Tone.DANGER) }
                 }
             }
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                PrimaryAction(account.status, onSignIn)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (card.pause == null) {
-                        TextButton(onClick = onPause) { Text(Strings["accounts.pause"]) }
-                    } else {
-                        TextButton(onClick = onResume) { Text(Strings["accounts.resume"]) }
-                    }
-                    val stopped = card.pause?.reason?.let(PauseTransitions::isAccountConflict) == true
-                    if (account.status == AccountAuthStatus.READY.name && !stopped) {
-                        TextButton(onClick = { onAction(AccountDialog.ConfirmSignOut(account.id)) }) { Text(Strings["accounts.signOut"]) }
-                    }
-                    TextButton(onClick = { onAction(AccountDialog.ConfirmRemove(account.id)) }) { Text(Strings["accounts.remove"]) }
-                }
+            PrimaryAction(account.status, onSignIn)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            LabelValue(Strings["accounts.card.groups"], card.groups.toString(), Modifier)
+            LabelValue(Strings["accounts.card.postsToday"], card.postsToday.toString(), Modifier)
+            LabelValue(
+                Strings["accounts.card.warning"],
+                card.lastWarning?.let(::lastWarningText) ?: Strings["accounts.card.noWarning"],
+                Modifier,
+            )
+        }
+        card.pause?.let { Banner(Strings["accounts.pause.${it.reason.name}"], tone = Tone.DANGER, icon = Icons.Outlined.PauseCircle) }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (card.pause == null) {
+                TextButton(onClick = onPause) { Text(Strings["accounts.pause"]) }
+            } else {
+                TextButton(onClick = onResume) { Text(Strings["accounts.resume"]) }
+            }
+            val stopped = card.pause?.reason?.let(PauseTransitions::isAccountConflict) == true
+            if (account.status == AccountAuthStatus.READY.name && !stopped) {
+                TextButton(onClick = { onAction(AccountDialog.ConfirmSignOut(account.id)) }) { Text(Strings["accounts.signOut"]) }
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { onAction(AccountDialog.ConfirmRemove(account.id)) }) {
+                Text(Strings["accounts.remove"], color = MaterialTheme.colorScheme.error)
             }
         }
     }
+}
+
+private fun statusTone(status: String): Tone = when (status) {
+    AccountAuthStatus.READY.name -> Tone.SUCCESS
+    AccountAuthStatus.STOPPED.name -> Tone.DANGER
+    AccountAuthStatus.SIGNED_OUT_ELSEWHERE.name, AccountAuthStatus.SIGNED_OUT.name -> Tone.WARNING
+    else -> Tone.INFO
 }
 
 @Composable
@@ -226,11 +249,10 @@ private fun PrimaryAction(status: String, onSignIn: () -> Unit) {
     }
 }
 
-@Composable
-private fun healthColor(score: Int): Color = when {
-    score < AccountHealth.PAUSE_BELOW -> MaterialTheme.colorScheme.error
-    score < HEALTH_WATCH_BELOW -> MaterialTheme.colorScheme.tertiary
-    else -> MaterialTheme.colorScheme.onSurface
+private fun healthTone(score: Int): Tone = when {
+    score < AccountHealth.PAUSE_BELOW -> Tone.DANGER
+    score < HEALTH_WATCH_BELOW -> Tone.WARNING
+    else -> Tone.SUCCESS
 }
 
 private fun lastWarningText(warning: LastWarning): String = Strings.format(
@@ -250,9 +272,7 @@ private fun statusText(status: String): String = when (status) {
 /** Uninstalling does not sign accounts out by itself. This is where the person can end every session first. */
 @Composable
 private fun UninstallSection(onRemoveAll: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(Strings["accounts.uninstall.heading"], style = MaterialTheme.typography.titleSmall)
-        Text(Strings["accounts.uninstall.body"], style = MaterialTheme.typography.bodySmall)
+    SectionCard(Strings["accounts.uninstall.heading"], Strings["accounts.uninstall.body"]) {
         OutlinedButton(onClick = onRemoveAll) { Text(Strings["accounts.uninstall.button"]) }
     }
 }
@@ -379,162 +399,3 @@ private fun Confirm(title: String, body: String, confirmLabel: String, onConfirm
 
 private const val HEALTH_WATCH_BELOW = 80
 private val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
-
-/** api_id and api_hash from my.telegram.org, kept in the DPAPI secret store. The hash is never shown. */
-@Composable
-fun ApiKeysDialog(telegram: TelegramService, onClose: () -> Unit) {
-    var apiId by remember { mutableStateOf("") }
-    var apiHash by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf<String?>(null) }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text(Strings["keys.title"]) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.width(420.dp)) {
-                Text(Strings["keys.body"])
-                if (telegram.apiKeys.saved()) Text(Strings["keys.saved"], style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(apiId, { apiId = it.filter(Char::isDigit) }, label = { Text("api_id") }, singleLine = true)
-                OutlinedTextField(
-                    apiHash,
-                    { apiHash = it.trim() },
-                    label = { Text("api_hash") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                )
-                message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                when (telegram.apiKeys.save(apiId, apiHash)) {
-                    null -> onClose()
-                    ApiKeyProblem.BAD_API_ID -> message = Strings["keys.badId"]
-                    ApiKeyProblem.BAD_API_HASH -> message = Strings["keys.badHash"]
-                    ApiKeyProblem.NOT_SAVED -> message = Strings["accounts.secretStoreFailed"]
-                }
-            }) { Text(Strings["pin.dialog.save"]) }
-        },
-        dismissButton = { TextButton(onClick = onClose) { Text(Strings["pin.dialog.cancel"]) } },
-    )
-}
-
-/** Walks one account through Telegram's sign-in steps. */
-@Composable
-fun SignInDialog(signIn: TelegramSignIn, usesTestDc: Boolean, onClose: () -> Unit) {
-    val view by signIn.view.collectAsState()
-    var input by remember(view.state.step) { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var stepError by remember(view.state.step) { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-
-    fun submit() {
-        if (busy || input.isBlank()) return
-        busy = true
-        val value = input
-        scope.launch {
-            val error = submitFor(signIn, view.state, value)
-            busy = false
-            stepError = when (error) {
-                is SignInError.Telegram -> Strings.format("signin.telegramError", error.message)
-                is SignInError.WrongStep, null -> null
-            }
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text(Strings["signin.title"]) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.width(440.dp)) {
-                // Guardrail 9: the person is told plainly what this app is.
-                Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
-                    Text(Strings["signin.notice"], modifier = Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall)
-                }
-                if (usesTestDc) TestServerWarning()
-                SignInStepContent(view.state, input, onInput = { input = it })
-                stepError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                view.fault?.let { Text(Strings["signin.fault"], color = MaterialTheme.colorScheme.error) }
-            }
-        },
-        confirmButton = {
-            if (stepNeedsInput(view.state)) {
-                Button(onClick = ::submit, enabled = !busy && input.isNotBlank()) { Text(Strings["signin.next"]) }
-            } else {
-                Button(onClick = onClose) { Text(Strings["signin.close"]) }
-            }
-        },
-        dismissButton = { if (stepNeedsInput(view.state)) TextButton(onClick = onClose) { Text(Strings["pin.dialog.cancel"]) } },
-    )
-}
-
-@Composable
-private fun SignInStepContent(state: SignInState, input: String, onInput: (String) -> Unit) {
-    when (state) {
-        SignInState.Starting -> Text(Strings["signin.starting"])
-        SignInState.WaitPhoneNumber -> {
-            Text(Strings["signin.phone.prompt"])
-            OutlinedTextField(input, onInput, label = { Text(Strings["signin.phone"]) }, singleLine = true)
-        }
-        is SignInState.WaitCode -> {
-            Text(Strings[codePrompt(state.codeType)])
-            OutlinedTextField(input, { onInput(it.filter(Char::isDigit)) }, label = { Text(Strings["signin.code"]) }, singleLine = true)
-        }
-        is SignInState.WaitPassword -> {
-            Text(Strings["signin.password.prompt"])
-            if (state.hint.isNotBlank()) {
-                Text(
-                    Strings.format("signin.password.hint", state.hint),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            OutlinedTextField(
-                input,
-                onInput,
-                label = { Text(Strings["signin.password"]) },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-            )
-        }
-        SignInState.WaitEmailAddress -> {
-            Text(Strings["signin.email.prompt"])
-            OutlinedTextField(input, onInput, label = { Text(Strings["signin.email"]) }, singleLine = true)
-        }
-        is SignInState.WaitEmailCode -> {
-            Text(Strings.format("signin.emailCode.prompt", state.emailPattern))
-            OutlinedTextField(input, onInput, label = { Text(Strings["signin.code"]) }, singleLine = true)
-        }
-        is SignInState.WaitOtherDevice -> {
-            Text(Strings["signin.otherDevice"])
-            Text(state.link, style = MaterialTheme.typography.bodySmall)
-        }
-        SignInState.RegistrationRequired -> Text(Strings["signin.stop.registration"])
-        SignInState.PremiumRequired -> Text(Strings["signin.stop.premium"])
-        SignInState.Ready -> Text(Strings["signin.ready"])
-        SignInState.LoggingOut, SignInState.Closing -> Text(Strings["signin.closing"])
-        SignInState.Closed -> Text(Strings["signin.closed"])
-    }
-}
-
-private suspend fun submitFor(signIn: TelegramSignIn, state: SignInState, value: String): SignInError? = when (state) {
-    SignInState.WaitPhoneNumber -> signIn.submitPhoneNumber(value)
-    is SignInState.WaitCode -> signIn.submitCode(value)
-    is SignInState.WaitPassword -> signIn.submitPassword(value)
-    SignInState.WaitEmailAddress -> signIn.submitEmailAddress(value)
-    is SignInState.WaitEmailCode -> signIn.submitEmailCode(value)
-    else -> null
-}
-
-private fun stepNeedsInput(state: SignInState): Boolean = when (state) {
-    SignInState.WaitPhoneNumber, is SignInState.WaitCode, is SignInState.WaitPassword,
-    SignInState.WaitEmailAddress, is SignInState.WaitEmailCode,
-    -> true
-    else -> false
-}
-
-private fun codePrompt(codeType: String): String = when (codeType) {
-    "authenticationCodeTypeTelegramMessage" -> "signin.code.telegram"
-    "authenticationCodeTypeSms", "authenticationCodeTypeSmsWord", "authenticationCodeTypeSmsPhrase" -> "signin.code.sms"
-    "authenticationCodeTypeCall", "authenticationCodeTypeFlashCall", "authenticationCodeTypeMissedCall" -> "signin.code.call"
-    "authenticationCodeTypeFragment" -> "signin.code.fragment"
-    else -> "signin.code.other"
-}

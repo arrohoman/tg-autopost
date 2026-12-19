@@ -1,18 +1,32 @@
 package autopost.desktop
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.PauseCircle
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -25,7 +39,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ImageBitmap
@@ -117,17 +133,8 @@ fun QueueSection(approvals: Approvals, services: AppServices, person: Person) {
     }
     LaunchedEffect(Unit) { focus.requestFocus() }
 
-    Column(modifier = keys, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(Strings["queue.keys"], style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(enabled = !busy, onClick = {
-                run {
-                    when (val r = withContext(services.io) { service.refreshFor(person) }) {
-                        is Outcome.Ok -> Strings.format("queue.refreshed", r.value)
-                        is Outcome.Err -> errorText(r.error)
-                    }
-                }
-            }) { Text(Strings["queue.refresh"]) }
+    Column(modifier = keys.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        PageHeader(Strings["tabs.queue"], Strings.format("queue.subtitle", items.size)) {
             if (can(Action.EDIT)) {
                 OutlinedButton(enabled = !busy, onClick = {
                     run {
@@ -136,48 +143,82 @@ fun QueueSection(approvals: Approvals, services: AppServices, person: Person) {
                         }
                         Strings.format("queue.drafted", report.drafted, report.failed.size)
                     }
-                }) { Text(Strings["queue.draftMissing"]) }
+                }) {
+                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(Strings["queue.draftMissing"])
+                }
+            }
+            OutlinedButton(enabled = !busy, onClick = {
+                run {
+                    when (val r = withContext(services.io) { service.refreshFor(person) }) {
+                        is Outcome.Ok -> Strings.format("queue.refreshed", r.value)
+                        is Outcome.Err -> errorText(r.error)
+                    }
+                }
+            }) {
+                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(Strings["queue.refresh"])
             }
         }
-        message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
-        if (items.isEmpty()) Text(Strings["queue.empty"])
+        message?.let { Banner(it, tone = Tone.INFO) }
         PausedProducts(service, services, person, version) { version++ }
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Column(modifier = Modifier.width(300.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                items.forEach { item -> QueueRow(item, item.post.id == selected) { selected = item.post.id } }
-            }
-            preview?.let { p ->
-                PreviewPanel(
-                    p,
-                    actions = {
-                        if (can(Action.APPROVE)) Button(enabled = !busy, onClick = ::approve) { Text(Strings["queue.approve"]) }
-                        if (can(Action.REJECT)) {
-                            OutlinedButton(enabled = !busy, onClick = {
-                                dialog = QueueDialog.REJECT
-                            }) { Text(Strings["queue.reject"]) }
-                        }
-                        if (can(Action.EDIT)) {
-                            OutlinedButton(enabled = !busy, onClick = {
-                                dialog = QueueDialog.EDIT
-                            }) { Text(Strings["queue.edit"]) }
-                        }
-                        if (mayRedraft(::can)) {
-                            OutlinedButton(enabled = !busy, onClick = { dialog = QueueDialog.REDRAFT }) {
-                                Text(if (can(Action.REJECT)) Strings["queue.redraft"] else Strings["queue.askRedraft"])
-                            }
-                        }
-                    },
-                    batch = {
-                        if (can(Action.APPROVE)) {
-                            OutlinedButton(enabled = !busy, onClick = {
-                                run { batchText(withContext(services.io) { service.approveBatch(p.product.id, null, person) }) }
-                            }) { Text(Strings["queue.batch.product"]) }
-                            OutlinedButton(enabled = !busy, onClick = {
-                                run { batchText(withContext(services.io) { service.approveBatch(null, p.post.language, person) }) }
-                            }) { Text(Strings.format("queue.batch.language", languageName(p.post.language))) }
-                        }
-                    },
-                )
+        if (items.isEmpty()) {
+            EmptyState(Icons.Outlined.Inbox, Strings["queue.empty"], Strings["queue.empty.body"])
+        } else {
+            Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                SectionCard(modifier = Modifier.width(LIST_WIDTH).fillMaxHeight()) {
+                    ScrollingColumn(modifier = Modifier.fillMaxSize(), padding = 0.dp, spacing = 2.dp) {
+                        items.forEach { item -> QueueRow(item, item.post.id == selected) { selected = item.post.id } }
+                    }
+                    Text(
+                        Strings["queue.keys"],
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                preview?.let { p ->
+                    ScrollingColumn(modifier = Modifier.weight(1f).fillMaxHeight(), padding = 0.dp, spacing = 12.dp) {
+                        PreviewPanel(
+                            p,
+                            actions = {
+                                if (can(Action.APPROVE)) {
+                                    Button(enabled = !busy, onClick = ::approve) {
+                                        Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(Strings["queue.approve"])
+                                    }
+                                }
+                                if (can(Action.EDIT)) {
+                                    OutlinedButton(enabled = !busy, onClick = {
+                                        dialog = QueueDialog.EDIT
+                                    }) { Text(Strings["queue.edit"]) }
+                                }
+                                if (can(Action.REJECT)) {
+                                    OutlinedButton(enabled = !busy, onClick = {
+                                        dialog = QueueDialog.REJECT
+                                    }) { Text(Strings["queue.reject"]) }
+                                }
+                                if (mayRedraft(::can)) {
+                                    TextButton(enabled = !busy, onClick = { dialog = QueueDialog.REDRAFT }) {
+                                        Text(if (can(Action.REJECT)) Strings["queue.redraft"] else Strings["queue.askRedraft"])
+                                    }
+                                }
+                            },
+                            batch = {
+                                if (can(Action.APPROVE)) {
+                                    TextButton(enabled = !busy, onClick = {
+                                        run { batchText(withContext(services.io) { service.approveBatch(p.product.id, null, person) }) }
+                                    }) { Text(Strings["queue.batch.product"]) }
+                                    TextButton(enabled = !busy, onClick = {
+                                        run { batchText(withContext(services.io) { service.approveBatch(null, p.post.language, person) }) }
+                                    }) { Text(Strings.format("queue.batch.language", languageName(p.post.language))) }
+                                }
+                            },
+                        )
+                    }
+                }
             }
         }
     }
@@ -221,11 +262,13 @@ private fun PausedProducts(service: ReadyPostService, services: AppServices, per
     var paused by remember { mutableStateOf(emptyList<autopost.core.data.CatalogProduct>()) }
     LaunchedEffect(version, person) { paused = withContext(services.io) { service.pausedProducts(person) } }
     if (paused.isEmpty()) return
-    Text(Strings["queue.paused"], style = MaterialTheme.typography.titleSmall)
-    paused.forEach { p ->
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(p.title)
-            TextButton(onClick = { offUi.run({ service.resumeProduct(p.id, person) }) { onChanged() } }) { Text(Strings["queue.resume"]) }
+    SectionCard(Strings["queue.paused"], Strings["queue.paused.body"]) {
+        paused.forEach { p ->
+            ListRow(p.title, leading = Icons.Outlined.PauseCircle) {
+                TextButton(onClick = {
+                    offUi.run({ service.resumeProduct(p.id, person) }) { onChanged() }
+                }) { Text(Strings["queue.resume"]) }
+            }
         }
     }
 }
@@ -234,107 +277,122 @@ private fun mayRedraft(can: (Action) -> Boolean) = can(Action.REJECT) || can(Act
 
 @Composable
 private fun QueueRow(item: QueueItem, chosen: Boolean, onClick: () -> Unit) {
-    val border = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-    Column(
-        modifier = Modifier.fillMaxWidth().border(1.dp, border).clickable(onClick = onClick).padding(8.dp),
+    ListRow(
+        title = item.productTitle,
+        subtitle = languageName(item.post.language) + " · " + writerText(item.writer),
+        selected = chosen,
+        onClick = onClick,
     ) {
-        Text(item.productTitle, style = MaterialTheme.typography.titleSmall)
-        Text(languageName(item.post.language) + " · " + writerText(item.writer), style = MaterialTheme.typography.bodySmall)
-        if (item.redraftAsked) Text(Strings["queue.redraftAsked"], color = MaterialTheme.colorScheme.tertiary)
+        if (item.redraftAsked) StatusBadge(Strings["queue.redraftAsked.short"], Tone.WARNING)
     }
 }
 
 @Composable
 private fun PreviewPanel(p: Preview, actions: @Composable () -> Unit, batch: @Composable () -> Unit) {
     var platform by remember(p.post.id) { mutableStateOf(Platform.TELEGRAM) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.width(560.dp)) {
-        Text(p.product.title, style = MaterialTheme.typography.titleMedium)
-        Text(
-            Strings.format(
-                "preview.header",
-                languageName(p.post.language),
-                Strings["readyState.${p.post.state.name}"],
-                writerText(p.text.writer),
-                p.post.template?.let { "${it.id} v${it.version}" } ?: Strings["preview.noTemplate"],
-            ),
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { actions() }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { batch() }
-        p.warnings.forEach { w ->
-            val color = if (w.blocks) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary
-            Text((if (w.blocks) Strings["preview.blocks"] else "") + Strings["warning.${w.name}"], color = color)
+    SectionCard {
+        Text(p.product.title, style = MaterialTheme.typography.titleLarge)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            StatusBadge(languageName(p.post.language), Tone.INFO)
+            StatusBadge(writerText(p.text.writer))
+            StatusBadge(
+                p.post.template?.let { Strings.format("preview.template", it.id, it.version) } ?: Strings["preview.noTemplate.badge"],
+            )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Platform.entries.forEach { pl ->
-                if (pl == platform) {
-                    Button(onClick = {}) { Text(Strings["platform.${pl.name}"]) }
-                } else {
-                    OutlinedButton(onClick = { platform = pl }) { Text(Strings["platform.${pl.name}"]) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { actions() }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { batch() }
+    }
+    p.warnings.forEach { w ->
+        Banner(
+            title = Strings["warning.${w.name}"],
+            body = if (w.blocks) Strings["preview.blocks.body"] else null,
+            tone = if (w.blocks) Tone.DANGER else Tone.WARNING,
+            icon = if (w.blocks) Icons.Outlined.Block else Icons.Outlined.Info,
+        )
+    }
+    SectionCard(Strings["preview.post"], trailing = {
+        SegmentedTabs(Platform.entries, platform, { Strings["platform.${it.name}"] }) { platform = it }
+    }) {
+        p.platforms.firstOrNull { it.platform == platform }?.let { shown ->
+            p.image?.let { PostImage(it) }
+            Text(
+                shown.text,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.fillMaxWidth().clip(
+                    MaterialTheme.shapes.large,
+                ).background(MaterialTheme.colorScheme.surfaceVariant).padding(14.dp),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    shown.limit?.let { Strings.format("preview.length.limit", shown.length, it) }
+                        ?: Strings.format("preview.length", shown.length),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (p.image ==
+                    null
+                ) {
+                    Text(
+                        Strings["preview.noImage"],
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
-        }
-        p.platforms.firstOrNull { it.platform == platform }?.let { shown ->
-            p.image?.let { PostImage(it) } ?: Text(Strings["preview.noImage"], style = MaterialTheme.typography.bodySmall)
-            Text(shown.text, modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant).padding(8.dp))
-            Text(
-                shown.limit?.let { Strings.format("preview.length.limit", shown.length, it) }
-                    ?: Strings.format("preview.length", shown.length),
-                style = MaterialTheme.typography.bodySmall,
-            )
-            if (platform != Platform.TELEGRAM) Text(Strings["preview.v11"], style = MaterialTheme.typography.bodySmall)
-        }
-        Text(Strings["preview.back"], style = MaterialTheme.typography.titleSmall)
-        Text(p.text.backTranslation)
-        Text(Strings["preview.checks"], style = MaterialTheme.typography.titleSmall)
-        Text(
-            Strings.format(
-                "preview.checks.line",
-                p.lastCheckedAt?.let(::utc) ?: Strings["preview.never"],
-                p.failedLoads,
-                p.notFoundLoads,
-                Strings["productState.${p.product.state.name}"],
-            ),
-        )
-        Text(Strings["preview.destinations"], style = MaterialTheme.typography.titleSmall)
-        if (p.destinations.isEmpty()) Text(Strings["preview.noDestinations"])
-        p.destinations.forEach { d ->
-            Text(
-                Strings.format(
-                    "preview.destination",
-                    d.title,
-                    d.rules.maxPostsPerDay,
-                    d.rules.maxPostsPerWeek,
-                    if (d.rules.linksAllowed) Strings["preview.links.on"] else Strings["preview.links.off"],
-                    Strings["approval.${d.rules.approvalMode.name}"],
-                ),
-            )
-        }
-        Text(Strings["preview.languages"], style = MaterialTheme.typography.titleSmall)
-        Text(
-            p.languages.entries.sortedBy {
-                it.key
-            }.joinToString("   ") { (l, s) -> "${languageName(l)}: ${Strings["readyState.${s.name}"]}" },
-        )
-        if (p.events.isNotEmpty()) {
-            Text(Strings["preview.events"], style = MaterialTheme.typography.titleSmall)
-            p.events.forEach { e ->
+            if (platform !=
+                Platform.TELEGRAM
+            ) {
                 Text(
-                    listOfNotNull(
-                        utc(e.at),
-                        e.actor,
-                        Strings["decision.${e.kind.name}"],
-                        e.reason?.let {
-                            Strings["reason.${it.name}"]
-                        },
-                        e.note.ifBlank { null },
-                    )
-                        .joinToString(" · "),
+                    Strings["preview.v11"],
                     style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
     }
+    SectionCard(Strings["preview.back"]) { Text(p.text.backTranslation, style = MaterialTheme.typography.bodyLarge) }
+    SectionCard(Strings["preview.details"]) {
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            LabelValue(Strings["preview.checks"], p.lastCheckedAt?.let(::utc) ?: Strings["preview.never"])
+            LabelValue(Strings["preview.state"], Strings["productState.${p.product.state.name}"])
+            LabelValue(Strings["preview.failed"], Strings.format("preview.failed.value", p.failedLoads, p.notFoundLoads))
+        }
+        Text(Strings["preview.destinations"], style = MaterialTheme.typography.titleSmall)
+        if (p.destinations.isEmpty()) Text(Strings["preview.noDestinations"], style = MaterialTheme.typography.bodySmall)
+        p.destinations.forEach { d ->
+            ListRow(
+                d.title,
+                Strings.format("preview.destination.line", d.rules.maxPostsPerDay, d.rules.maxPostsPerWeek),
+                leading = Icons.Outlined.Groups,
+            ) {
+                StatusBadge(if (d.rules.linksAllowed) Strings["preview.links.on"] else Strings["preview.links.off"])
+            }
+        }
+        Text(Strings["preview.languages"], style = MaterialTheme.typography.titleSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            p.languages.entries.sortedBy { it.key }.forEach { (l, state) ->
+                StatusBadge("${languageName(l)} · ${Strings["readyState.${state.name}"]}", toneOf(state))
+            }
+        }
+    }
+    if (p.events.isNotEmpty()) {
+        SectionCard(Strings["preview.events"]) {
+            p.events.forEach { e ->
+                ListRow(
+                    Strings["decision.${e.kind.name}"] + (e.reason?.let { " · " + Strings["reason.${it.name}"] } ?: ""),
+                    listOfNotNull(utc(e.at), e.actor, e.note.ifBlank { null }).joinToString(" · "),
+                    leading = Icons.Outlined.History,
+                )
+            }
+        }
+    }
+}
+
+private fun toneOf(state: autopost.core.domain.ReadyPostState): Tone = when (state) {
+    autopost.core.domain.ReadyPostState.APPROVED -> Tone.SUCCESS
+    autopost.core.domain.ReadyPostState.WAITING -> Tone.WARNING
+    autopost.core.domain.ReadyPostState.REJECTED -> Tone.DANGER
+    autopost.core.domain.ReadyPostState.STALE -> Tone.NEUTRAL
 }
 
 @Composable
@@ -345,7 +403,11 @@ private fun PostImage(file: Path) {
     if (bitmap == null) {
         Text(Strings["preview.noImage"], style = MaterialTheme.typography.bodySmall)
     } else {
-        Image(bitmap, contentDescription = Strings["preview.image"], modifier = Modifier.width(360.dp).heightIn(max = 360.dp))
+        Image(
+            bitmap,
+            contentDescription = Strings["preview.image"],
+            modifier = Modifier.width(420.dp).heightIn(max = 420.dp).clip(MaterialTheme.shapes.large),
+        )
     }
 }
 
@@ -432,3 +494,4 @@ private fun utc(instant: Instant): String = UTC_TIME.format(instant.atOffset(Zon
 
 private val UTC_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'")
 private const val MAX_NOTE = 500
+private val LIST_WIDTH = 320.dp
