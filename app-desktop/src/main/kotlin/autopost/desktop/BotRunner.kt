@@ -1,0 +1,88 @@
+package autopost.desktop
+
+import autopost.approvalbot.ApprovalBot
+import autopost.approvalbot.BotPlaces
+import autopost.approvalbot.BotStatus
+import autopost.approvalbot.BotStores
+import autopost.approvalbot.HttpBotApi
+import autopost.core.domain.BuildProfile
+import autopost.core.domain.Outcome
+import autopost.core.domain.PairingCodes
+import autopost.core.logging.LogChannel
+import autopost.core.secrets.Secret
+import autopost.core.secrets.SecretName
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/**
+ * Runs the approval bot while a token is saved (PLAN.md Sprint 9). The token lives only in the secret store and is read
+ * for each call; saving a new one restarts the bot and keeps every pairing. Dev builds talk to Telegram's test
+ * environment, so they need a bot made there.
+ */
+class BotRunner(private val services: AppServices, approvals: Approvals, profile: BuildProfile) {
+    private val log = services.logs.logger(LogChannel.APP, "approval-bot")
+    private val codes = PairingCodes()
+    private val api = HttpBotApi(token = ::token, io = services.io, testEnvironment = profile == BuildProfile.DEV)
+    private val bot = ApprovalBot(
+        api,
+        BotStores(
+            services.bot,
+            services.team,
+            services.readyPosts,
+            BotPlaces(services.destinations, services.accounts, services.health, services.products),
+            services.settings,
+            services.audit,
+        ),
+        approvals.readyPosts,
+        codes,
+        services.clock,
+        log = { log.info(it) },
+    )
+    private var job: Job? = null
+    private val _status = MutableStateFlow<BotStatus>(BotStatus.Off)
+
+    /** Off when no token is saved; otherwise what the running bot reports. */
+    val status: StateFlow<BotStatus> = _status.asStateFlow()
+
+    fun hasToken(): Boolean = token() != null
+
+    /** Starts the bot when a token is saved. Safe to call again: it restarts. */
+    @Synchronized
+    fun restart() {
+        job?.cancel()
+        job = null
+        if (!hasToken()) {
+            _status.value = BotStatus.Off
+            return
+        }
+        job = services.scope.launch {
+            launch { bot.status.collect { _status.value = it } }
+            bot.run()
+        }
+    }
+
+    fun saveToken(value: String, actor: String): Boolean {
+        val ok = services.secrets.put(SecretName.APPROVAL_BOT_TOKEN, Secret.of(value.trim())) is Outcome.Ok
+        if (ok) services.audit.append(actor, "bot.token_saved", "approval-bot")
+        restart()
+        return ok
+    }
+
+    fun removeToken(actor: String) {
+        if (services.secrets.delete(
+                SecretName.APPROVAL_BOT_TOKEN,
+            ) is Outcome.Ok
+        ) {
+            services.audit.append(actor, "bot.token_removed", "approval-bot")
+        }
+        restart()
+    }
+
+    /** A 6-digit code for [personId], good for 10 minutes. Only the owner calls this, from Settings. */
+    fun pairingCode(personId: String): String = bot.pairingCode(personId)
+
+    private fun token(): Secret? = (services.secrets.get(SecretName.APPROVAL_BOT_TOKEN) as? Outcome.Ok)?.value
+}

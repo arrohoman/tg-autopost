@@ -1,0 +1,23 @@
+-- v8 -> v9: approval bot pairings, the previews it sent, and products whose posting a person paused (Sprint 9).
+CREATE TABLE bot_pairing (
+    person_id TEXT NOT NULL PRIMARY KEY,
+    telegram_user_id INTEGER NOT NULL UNIQUE,
+    chat_id INTEGER NOT NULL,
+    alerts INTEGER NOT NULL DEFAULT 1 CHECK (alerts IN (0, 1)),
+    paired_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE bot_preview (
+    ready_post_id INTEGER NOT NULL REFERENCES ready_post(id),
+    telegram_user_id INTEGER NOT NULL,
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    sent_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (ready_post_id, telegram_user_id)
+);
+
+CREATE TABLE product_pause (
+    product_id INTEGER NOT NULL PRIMARY KEY REFERENCES product(id),
+    paused_by TEXT NOT NULL,
+    paused_at_ms INTEGER NOT NULL
+);

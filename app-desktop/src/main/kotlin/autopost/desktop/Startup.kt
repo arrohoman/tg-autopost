@@ -4,6 +4,7 @@ import autopost.core.data.AccountHealthRepository
 import autopost.core.data.AccountRepository
 import autopost.core.data.AppSettingsStore
 import autopost.core.data.AuditLog
+import autopost.core.data.BotRepository
 import autopost.core.data.DatabaseError
 import autopost.core.data.DatabaseFiles
 import autopost.core.data.DestinationRepository
@@ -63,6 +64,7 @@ class AppServices(
     val texts: PostTextRepository = PostTextRepository(db.database, clock, audit)
     val images: ImageRepository = ImageRepository(db.database, clock, audit)
     val readyPosts: ReadyPostRepository = ReadyPostRepository(db.database, clock, audit, texts)
+    val bot: BotRepository = BotRepository(db.database, clock, audit)
 
     /** For work that outlives a screen, such as TDLib sessions. Cancelled on close. */
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + io)

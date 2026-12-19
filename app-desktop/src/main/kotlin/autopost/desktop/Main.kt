@@ -118,8 +118,9 @@ private fun runPrimary(profile: BuildProfile, dryRunForced: Boolean, paths: AppP
         null
     }
     val approvals = services?.let { Approvals(it, telegram, paths.images) }
+    val bot = if (services != null && approvals != null) BotRunner(services, approvals, profile).also { it.restart() } else null
     try {
-        val parts = AppParts(telegram, communities, approvals, current)
+        val parts = AppParts(telegram, communities, approvals, current, bot)
         runApp(AppLaunch(profile, dryRunForced, startup, paths, parts), activations.asSharedFlow()) {
             activations.tryEmit(Unit)
         }
@@ -150,6 +151,7 @@ private class AppLaunch(
     val communities: CommunityService? get() = parts.communities
     val approvals: Approvals? get() = parts.approvals
     val current: CurrentPerson get() = parts.current
+    val bot: BotRunner? get() = parts.bot
 }
 
 /** The services built once the database is open. */
@@ -158,6 +160,7 @@ private class AppParts(
     val communities: CommunityService?,
     val approvals: Approvals?,
     val current: CurrentPerson,
+    val bot: BotRunner?,
 )
 
 /** The home tabs, each shown only to someone whose role allows its [action]. */
@@ -275,7 +278,7 @@ private fun HomeScreen(
                 HomeTab.ACCOUNTS -> telegram?.let { AccountsSection(it) }
                 HomeTab.COMMUNITIES -> if (telegram != null && communities != null) CommunitiesSection(communities, telegram)
                 HomeTab.AUDIT -> AuditSection(services, person)
-                HomeTab.SETTINGS -> SettingsSection(services, person, pinSet) { version++ }
+                HomeTab.SETTINGS -> SettingsSection(services, person, pinSet, launch.bot) { version++ }
                 null -> Text(Strings["home.nothing"])
             }
         }

@@ -19,6 +19,7 @@ enum class Action(val ownerOnly: Boolean = false) {
     VIEW_AUDIT,
     EXPORT_AUDIT,
     MANAGE_DESTINATIONS,
+    MANAGE_PRODUCTS,
     EDIT_SETTINGS(ownerOnly = true),
     MANAGE_TEAM(ownerOnly = true),
     AUTO_APPROVE(ownerOnly = true),

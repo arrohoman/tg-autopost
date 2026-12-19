@@ -44,7 +44,7 @@ import java.awt.Frame
 import java.nio.file.Files
 import java.nio.file.Path
 
-private enum class SettingsPage { TEAM, PERMISSIONS, DEFAULTS, POSTS, AI, GLOSSARY }
+private enum class SettingsPage { TEAM, PERMISSIONS, DEFAULTS, POSTS, AI, GLOSSARY, BOT }
 
 /**
  * The owner's Settings (PLAN.md Sprint 8): the team and their PINs, the permission table per role and per person, the
@@ -52,7 +52,7 @@ private enum class SettingsPage { TEAM, PERMISSIONS, DEFAULTS, POSTS, AI, GLOSSA
  * glossary. Every change is in the audit log. Only the owner sees this tab, and each save checks again.
  */
 @Composable
-fun SettingsSection(services: AppServices, person: Person, ownerPinSet: Boolean, onChanged: () -> Unit) {
+fun SettingsSection(services: AppServices, person: Person, ownerPinSet: Boolean, bot: BotRunner?, onChanged: () -> Unit) {
     if (!TeamPermissions.allows(person, Action.EDIT_SETTINGS, PermissionOverrides.NONE)) {
         Text(Strings["refusal.OWNER_ONLY"])
         return
@@ -74,6 +74,7 @@ fun SettingsSection(services: AppServices, person: Person, ownerPinSet: Boolean,
         SettingsPage.POSTS -> PostsPage(services, person)
         SettingsPage.AI -> AiPage(services, person)
         SettingsPage.GLOSSARY -> GlossaryPage(services, person)
+        SettingsPage.BOT -> if (bot != null) BotPage(services, person, bot)
     }
 }
 

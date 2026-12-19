@@ -317,6 +317,17 @@ Every sprint is built and reviewed on Opus 5.5 (`claude-opus-5-5`). No other mod
 - **Modules:** `approvalbot`, `core/domain`.
 - **Acceptance:** an unpaired user gets no response; removing a member stops their buttons at once; old messages can't approve anything.
 - **Tests:** `FakeBotApi` tests for pairing, scope, stale buttons, concurrent presses.
+- **Built (2026-12-20, on Opus 5.5, waiting for review):**
+  - [x] Bot token typed in Settings and kept in `SecretStore` (DPAPI), read for each call, never shown again; the Bot API over HTTPS with long polling (no webhook, no open port), plain text only; dev builds use Telegram's test environment
+  - [x] Pairing: the owner makes a 6-digit code for one person (good for 10 minutes, works once, kept only in memory); five wrong codes end every open code; the person sends it to the bot in a private chat
+  - [x] The bot answers only paired, active people in a private chat; anyone else, any group chat and any other bot get nothing at all; each press finds the person again and goes through the Sprint 8 permission table, scope and the queue's own checks
+  - [x] Previews: the real photo with the Telegram caption (or the text alone), then the back-translation, warnings, X and Facebook lengths and the latest checks, with Approve, Reject and Edit only for those allowed; Reject asks for the reason chip; Edit takes the new words, then the English
+  - [x] Buttons carry the post's content hash and work only while that exact post waits; once a post is decided or replaced its buttons are taken away everywhere
+  - [x] Alerts per person (on or off), the owner's daily summary at 09:00 in the owner's time zone, /pauseall (every group and account, for those with Pause; resuming stays in the app), /queue, /unpair, /cancel
+  - [x] Failed-check alert once a day per product with Keep posting, Pause (a new posting pause: its posts stop waiting until resumed) and Archive (only for those allowed to archive products)
+  - [x] Unpair in one click in Settings or with /unpair; a new token keeps every pairing
+  - [x] Tests (`FakeBotApi` in `testing/`): no answer to unpaired users or wrong codes; codes once, ten minutes, wrong-try limit; staff see no Approve or Edit and a made-up press is refused; switching a member off or unpairing stops their buttons at once; scope; old and mismatched buttons decide nothing; two presses at once leave one decision; token change keeps pairings; edit from the phone; pause all; failed-check alert; daily summary; Bot API JSON
+  - Notes: schema v9 (`migrations/8.sqm`) adds `bot_pairing`, `bot_preview` and `product_pause`. New grantable action: archive products (owner only by default). The X and Facebook previews in the bot are text (lengths and cut points), not a drawn mockup picture; those platforms come after v1.0. The test fixture runner now splits ALTER statements too (it had silently skipped them). Not yet tried against a real bot.
 
 ---
 

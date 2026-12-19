@@ -30,6 +30,7 @@ private fun CatalogProduct.snapshot() = Snapshot(price, inStock, state, contentH
  * Products and their history. Every change that the owner could ask "why" about adds a history row in the same
  * transaction. Price changes and stock changes add history only; they never touch the content hash.
  */
+@Suppress("TooManyFunctions") // One function per change to a product, its price, checks and posting pause.
 class ProductRepository(
     private val db: AutopostDatabase,
     private val clock: Clock,
@@ -257,6 +258,31 @@ class ProductRepository(
                 FailedCheckAlerts.isDue(it.lastGoodLoadAt, it.createdAt, it.lastAlertAt, now)
         }
     }
+
+    /**
+     * A person paused this product's posting (the failed-check alert's Pause, Sprint 9). Its posts are not made ready until
+     * a person resumes it. Returns false for a product that does not exist or is already paused.
+     */
+    fun pausePosting(productId: Long, actor: String): Boolean = DbLock.run {
+        db.transactionWithResult {
+            if (q.productById(productId).executeAsOneOrNull() == null) return@transactionWithResult false
+            if (db.botQueries.productPause(productId).executeAsOneOrNull() != null) return@transactionWithResult false
+            db.botQueries.pauseProduct(productId, actor, clock.instant().toEpochMilli())
+            audit.append(actor, "product.posting_paused", "product:$productId")
+            true
+        }
+    }
+
+    fun resumePosting(productId: Long, actor: String): Boolean = DbLock.run {
+        db.transactionWithResult {
+            if (db.botQueries.productPause(productId).executeAsOneOrNull() == null) return@transactionWithResult false
+            db.botQueries.resumeProduct(productId)
+            audit.append(actor, "product.posting_resumed", "product:$productId")
+            true
+        }
+    }
+
+    fun postingPaused(productId: Long): Boolean = DbLock.run { db.botQueries.productPause(productId).executeAsOneOrNull() != null }
 
     fun markAlerted(productId: Long): Unit = DbLock.run { q.markAlerted(clock.instant().toEpochMilli(), productId) }
 

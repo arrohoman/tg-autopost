@@ -124,13 +124,13 @@ class ReadyPostService(
     fun refresh(actor: String): Int {
         val needed = postTexts.needs().keys
         for (product in products.products()) {
-            val active = product.state == ProductState.ACTIVE
+            val active = product.state == ProductState.ACTIVE && !products.postingPaused(product.id)
             val languages = needed + posts.forProduct(product.id).filter { it.state != ReadyPostState.STALE }.map { it.language }
             for (language in languages) {
                 val frozen = if (active && language in needed) freezeNow(product, language, actor) else null
                 posts.forProduct(product.id)
                     .filter { it.language == language && it.state != ReadyPostState.STALE && it.id != frozen?.id }
-                    .forEach { posts.markStale(it.id, actor, if (active) "replaced" else "product not active") }
+                    .forEach { posts.markStale(it.id, actor, if (active) "replaced" else "product not active or paused") }
             }
         }
         return posts.waiting().size

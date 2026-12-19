@@ -31,7 +31,7 @@ internal fun SqlDriver.queryStrings(sql: String): List<String> = executeQuery(nu
 /** Runs a script of statements ending in `;` at a line end. Trigger bodies stay whole. */
 internal fun SqlDriver.runScript(script: String) {
     script.lines().filterNot { it.trimStart().startsWith("--") }.joinToString("\n")
-        .split(Regex(""";\s*\n(?=\s*(CREATE|INSERT|PRAGMA|$))"""))
+        .split(Regex(""";\s*\n(?=\s*(CREATE|INSERT|PRAGMA|ALTER|$))"""))
         .map { it.trim().removeSuffix(";") }
         .filter { it.isNotBlank() }
         .forEach { execute(null, it, 0) }
