@@ -69,21 +69,22 @@ object PostStates {
         limit(PostState.SENT, Duration.ofDays(1))
     }
 
-    /** States that hold a send key: while a post is in one of these, no other post may take its key. */
+    /**
+     * States that hold a send key: while a post is in one of these, no other post may take its key. Missed and Held posts
+     * keep theirs: they wait for a person, so nothing plans the same words there again by itself (guardrail 13).
+     */
     val KEY_HOLDING: Set<PostState> = setOf(
         PostState.PLANNED, PostState.QUEUED, PostState.FILLED, PostState.SENDING, PostState.SENT, PostState.FAILED,
-        PostState.UNKNOWN, PostState.HELD, PostState.CLOSED,
+        PostState.UNKNOWN, PostState.HELD, PostState.MISSED, PostState.CLOSED,
     )
 
-    /** States that count against caps and gaps: what is or will be in the chat. */
+    /**
+     * States that count against caps and gaps: what is or will be in the chat, and what waits for a person (a Missed or
+     * Held post keeps its place, so the planner never fills its day by itself: a catch-up needs a person).
+     */
     val COUNTED: Set<PostState> = setOf(
-        PostState.PLANNED,
-        PostState.QUEUED,
-        PostState.FILLED,
-        PostState.SENDING,
-        PostState.SENT,
-        PostState.UNKNOWN,
-        PostState.CLOSED,
+        PostState.PLANNED, PostState.QUEUED, PostState.FILLED, PostState.SENDING, PostState.SENT, PostState.UNKNOWN,
+        PostState.FAILED, PostState.HELD, PostState.MISSED, PostState.CLOSED,
     )
 }
 
@@ -110,6 +111,10 @@ sealed interface FillDecision {
 enum class HoldReason {
     WORDS_CHANGED,
     NO_PRICE,
+    PRICE_HELD,
+    LINK_NOT_ALLOWED,
+    NOT_POSTING,
+    ASSISTED,
     PRICE_NOT_USD,
     LINK_NOT_SET,
     TOO_LONG,
@@ -126,28 +131,49 @@ enum class HoldReason {
     PERSON,
 }
 
+/** What the fill step and the planner know about a product right now. */
+data class ProductFacts(
+    val state: ProductState,
+    val inStock: Boolean,
+    /** A person paused its posting. */
+    val paused: Boolean,
+    val price: Money?,
+    /** A price jump waits for a person to confirm it (Sprint 5): the confirmed price is no longer the real one. */
+    val priceHeld: Boolean,
+    /** It was not in its source's last good load (it fell off the feed or the page). */
+    val leftSource: Boolean,
+)
+
 object FillRules {
     /**
-     * Sold out skips the slot, delisted or archived cancels it, a paused product skips it; Unknown (checks failing) goes
-     * ahead with the last known price only if its last stock was in stock. A post that needs a price has to have one, in
-     * US dollars (prices are always shown in USD).
+     * Sold out, paused or gone from its source skips the slot; delisted or archived cancels it. A product with no price,
+     * a held price or a price not in US dollars is held: a post always states the real price (guardrail 14), whether
+     * or not its words show it. Unknown (checks failing) goes ahead with the last known price only if its last stock was
+     * in stock.
      */
-    fun decide(state: ProductState, inStock: Boolean, paused: Boolean, price: Money?, needsPrice: Boolean): FillDecision = when {
-        state == ProductState.DELISTED || state == ProductState.ARCHIVED -> FillDecision.Cancel
-        paused || state == ProductState.SOLD_OUT || !inStock -> FillDecision.Skip
-        state != ProductState.ACTIVE && state != ProductState.UNKNOWN -> FillDecision.Skip
-        needsPrice && price == null -> FillDecision.Hold(HoldReason.NO_PRICE)
-        needsPrice && !autopost.core.domain.kit.PriceRules.canShow(price) -> FillDecision.Hold(HoldReason.PRICE_NOT_USD)
-        else -> FillDecision.Fill(price)
+    fun decide(f: ProductFacts): FillDecision = when {
+        f.state == ProductState.DELISTED || f.state == ProductState.ARCHIVED -> FillDecision.Cancel
+        f.paused || f.leftSource || !f.inStock -> FillDecision.Skip
+        f.state != ProductState.ACTIVE && f.state != ProductState.UNKNOWN -> FillDecision.Skip
+        f.price == null -> FillDecision.Hold(HoldReason.NO_PRICE)
+        f.priceHeld -> FillDecision.Hold(HoldReason.PRICE_HELD)
+        !autopost.core.domain.kit.PriceRules.canShow(f.price) -> FillDecision.Hold(HoldReason.PRICE_NOT_USD)
+        else -> FillDecision.Fill(f.price)
     }
 
-    /** May the planner use a product? Active, or Unknown with its last stock in stock; never a paused one. */
-    fun plannable(state: ProductState, inStock: Boolean, paused: Boolean): Boolean =
-        !paused && inStock && (state == ProductState.ACTIVE || state == ProductState.UNKNOWN)
+    /**
+     * May the planner use a product? Only one that [decide] would send as it is now: Active, or Unknown with its last
+     * stock in stock, with a confirmed price in US dollars, not paused and still in its source (Sprint 5's conditions).
+     */
+    fun plannable(f: ProductFacts): Boolean = decide(f) is FillDecision.Fill
 }
 
 /** What the pre-flight check knows just before a send. Sender-specific facts come from the sender (Sprint 11). */
 data class PreFlightFacts(
+    /** The destination is at the Posting stage (an admin's yes on record and nobody took it out since; guardrail 1). */
+    val postingStage: Boolean,
+    /** Its rules say the app posts (Automatic), not a person (Assisted). */
+    val automatic: Boolean,
     val isMember: Boolean,
     val canSend: Boolean,
     val slowModeUntil: Instant?,
@@ -159,6 +185,8 @@ data class PreFlightFacts(
 object PreFlight {
     fun check(f: PreFlightFacts, now: Instant): HoldReason? = when {
         !f.permissionValid -> HoldReason.PERMISSION
+        !f.postingStage -> HoldReason.NOT_POSTING
+        !f.automatic -> HoldReason.ASSISTED
         f.destinationPaused -> HoldReason.DESTINATION_PAUSED
         f.accountPaused -> HoldReason.ACCOUNT_PAUSED
         !f.isMember -> HoldReason.NOT_A_MEMBER
@@ -182,6 +210,8 @@ data class PlanPost(
     val showsLink: Boolean,
     /** The same words, for the "more than 5 groups" warning. */
     val textHash: String,
+    /** The words use {link} or {support}, or show a link or an @name: they go only where links are allowed. */
+    val usesLink: Boolean = false,
 )
 
 /** A post that is or will be in a chat, for caps and gaps. */
@@ -257,7 +287,7 @@ object Planner {
         p.productType in d.rules.productTypes &&
         p.postType in d.rules.postTypes &&
         (d.rules.languages == null || p.language in d.rules.languages) &&
-        (!p.showsLink || d.rules.linksAllowed)
+        (!(p.showsLink || p.usesLink) || d.rules.linksAllowed)
 
     private fun lastUse(productId: Long, destinationId: Long, schedule: List<Booked>): Instant =
         schedule.filter { it.destinationId == destinationId && it.productId == productId }.maxOfOrNull { it.slot } ?: Instant.EPOCH

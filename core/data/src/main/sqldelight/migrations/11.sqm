@@ -1,0 +1,5 @@
+-- v11 -> v12 (Sprint 10 review): a Missed or Held post keeps its send key while it waits for a person, so nothing plans
+-- the same words in the same group that day by itself (guardrail 13). Only a skipped, expired or cancelled post frees it.
+DROP INDEX post_send_key;
+
+CREATE UNIQUE INDEX post_send_key ON post(send_key) WHERE state NOT IN ('SKIPPED', 'EXPIRED', 'CANCELLED');

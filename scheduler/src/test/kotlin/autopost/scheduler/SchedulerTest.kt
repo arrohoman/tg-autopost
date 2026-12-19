@@ -23,6 +23,7 @@ import autopost.core.data.ScheduleKind
 import autopost.core.domain.AppSettings
 import autopost.core.domain.CheckResult
 import autopost.core.domain.CommunityKind
+import autopost.core.domain.CommunityStage
 import autopost.core.domain.Defaults
 import autopost.core.domain.HoldReason
 import autopost.core.domain.JoinedChat
@@ -34,12 +35,14 @@ import autopost.core.domain.PermissionRecord
 import autopost.core.domain.PermissionStatus
 import autopost.core.domain.Person
 import autopost.core.domain.PostState
+import autopost.core.domain.PostingMode
 import autopost.core.domain.ProductListing
 import autopost.core.domain.ProductState
 import autopost.core.domain.ProductType
 import autopost.core.domain.Role
 import autopost.core.domain.RuleSet
 import autopost.core.domain.SourceKind
+import autopost.core.domain.StageMove
 import autopost.core.secrets.SecretRegistry
 import autopost.core.secrets.randomKeySecret
 import autopost.pipeline.PostTextService
@@ -99,18 +102,18 @@ class SchedulerTest {
             },
         )
 
-        fun product(id: String, price: Long = 499): Long {
+        fun product(id: String, price: Long? = 499): Long {
             val source = sources.addWebSource(SourceKind.WEBSITE, "https://shop.example/$id", ProductType.GAME_COINS, "", "owner")
             val s = (source as Outcome.Ok).value
             val created = products.ingest(
                 s.id,
-                ProductListing(id, "Coins $id", "coins", "", "", Money(price, "USD"), true),
+                ProductListing(id, "Coins $id", "coins", "", "", price?.let { Money(it, "USD") }, true),
             ) as IngestResult.Created
             productIds += created.productId
             return created.productId
         }
 
-        private val sources = ProductSources(db.database, clock, audit)
+        val sources = ProductSources(db.database, clock, audit)
 
         /** [groups] Spanish groups on [accounts] accounts, each allowed and resumed, with links allowed. */
         fun groups(accountsCount: Int, groups: Int, links: Boolean = true): List<Long> {
@@ -341,4 +344,131 @@ class SchedulerTest {
             val refused = (queue.approve(onV2.post.id, owner) as Outcome.Err).error
             assertEquals(autopost.pipeline.ReadyError.Blocked(listOf(autopost.core.domain.PreviewWarning.TEMPLATE_LANGUAGE)), refused)
         }
+
+    private fun Kit.plannedFor(destination: Long) =
+        posts.inStates(listOf(PostState.PLANNED, PostState.QUEUED)).filter { it.destinationId == destination }
+
+    @Test
+    fun `a product with no price, a held price or gone from its source is never planned, and a price held later holds the post`(): Unit =
+        withKit {
+            val noPrice = product("none", price = null)
+            val held = product("held")
+            val gone = product("gone")
+            groups(accountsCount = 1, groups = 3)
+            approveAll()
+            // "held": a 60% price jump waits for a person. "gone": its source had a good load without it.
+            products.applyCheck(held, CheckResult.Loaded(ProductListing("held", "Coins held", "coins", "", "", Money(799, "USD"), true)))
+            assertTrue(checkNotNull(products.product(held)).priceHeld)
+            sources.acceptGoodLoad(checkNotNull(products.product(gone)).sourceId, null, null)
+            scheduler.tick()
+            val planned = posts.inStates(listOf(PostState.PLANNED, PostState.QUEUED)).map { it.productId }.toSet()
+            assertTrue(planned.none { it in setOf(noPrice, held, gone) }, "planned: $planned")
+
+            // A product planned before its price jump is held at send time, never sent at the old price.
+            val fine = product("fine")
+            approveAll()
+            clock.advance(Scheduler.PLAN_EVERY)
+            scheduler.tick()
+            val post = posts.inStates(listOf(PostState.PLANNED, PostState.QUEUED)).first { it.productId == fine }
+            products.applyCheck(fine, CheckResult.Loaded(ProductListing("fine", "Coins fine", "coins", "", "", Money(1999, "USD"), true)))
+            runUntil(post.slot.plus(Duration.ofMinutes(2)))
+            assertEquals(PostState.HELD, posts.byId(post.id)?.state)
+            assertEquals(HoldReason.PRICE_HELD.name, posts.byId(post.id)?.reason)
+            assertTrue(posts.sendLog(post.id).isEmpty())
+        }
+
+    @Test
+    fun `a group taken out of Posting or set to Assisted is not planned, and one taken out after planning is held`(): Unit = withKit {
+        product("a")
+        val ids = groups(accountsCount = 1, groups = 3)
+        destinations.saveOwnRules(ids[1], RuleSet(linksAllowed = true, postingMode = PostingMode.ASSISTED), "owner")
+        approveAll()
+        scheduler.tick()
+        assertEquals(emptyList(), plannedFor(ids[1]), "a person posts in an Assisted group")
+        val post = plannedFor(ids[0]).single()
+        assertIs<StageMove.Allowed>(destinations.setStage(ids[0], CommunityStage.NOT_ALLOWED, "owner"))
+        clock.advance(Scheduler.PLAN_EVERY)
+        runUntil(post.slot.plus(Duration.ofMinutes(2)))
+        assertEquals(PostState.HELD, posts.byId(post.id)?.state)
+        assertEquals(HoldReason.NOT_POSTING.name, posts.byId(post.id)?.reason)
+        assertTrue(posts.sendLog(post.id).isEmpty())
+        assertEquals(1, posts.between(Instant.EPOCH, clock.instant().plus(Duration.ofDays(2))).count { it.destinationId == ids[0] })
+    }
+
+    @Test
+    fun `words with a link go only to groups that allow links, now and at send time`(): Unit = withKit {
+        product("a")
+        val withLinks = groups(accountsCount = 1, groups = 2)
+        approveAll() // every Spanish group allowed links, so the words carry {link}
+        val noLinks = groups(accountsCount = 1, groups = 1, links = false).single()
+        scheduler.tick()
+        assertEquals(emptyList(), plannedFor(noLinks), "a new group without links gets none of these words")
+        // A group that turns links off after planning: its post is held, not sent with the link.
+        val post = plannedFor(withLinks[0]).single()
+        destinations.saveOwnRules(withLinks[0], RuleSet(linksAllowed = false), "owner")
+        val terms = destinations.latestPermission(withLinks[0])
+        if (terms != null) destinations.recordPermission(withLinks[0], terms.copy(terms = terms.terms.copy(linksAllowed = false)), "owner")
+        runUntil(post.slot.plus(Duration.ofMinutes(2)))
+        assertEquals(HoldReason.LINK_NOT_ALLOWED.name, posts.byId(post.id)?.reason)
+        assertTrue(posts.sendLog(post.id).isEmpty())
+    }
+
+    @Test
+    fun `a short sleep never sends an account's posts closer than three minutes, and a missed post keeps its place`(): Unit = withKit {
+        repeat(2) { product("p$it") }
+        groups(accountsCount = 1, groups = 8)
+        approveAll()
+        val firstSlot = run {
+            scheduler.tick()
+            posts.inStates(listOf(PostState.PLANNED, PostState.QUEUED)).minOf { it.slot }
+        }
+        runUntil(firstSlot.plus(Duration.ofMinutes(1)))
+        clock.advance(Duration.ofMinutes(8)) // under the grace: nothing is missed, the posts are just late
+        runUntil(firstSlot.plus(Duration.ofHours(3)))
+        val sent = posts.between(Instant.EPOCH, clock.instant()).filter { it.sentAt != null }.sortedBy { it.sentAt }
+        assertTrue(sent.size >= 3)
+        sent.zipWithNext().forEach { (a, b) ->
+            assertTrue(Duration.between(checkNotNull(a.sentAt), checkNotNull(b.sentAt)) >= Duration.ofMinutes(3), "${a.sentAt} ${b.sentAt}")
+        }
+        // A long sleep: missed posts keep their group's day, so nothing new is planned there by itself.
+        clock.advance(Duration.ofHours(6))
+        scheduler.tick()
+        val missed = posts.inStates(listOf(PostState.MISSED))
+        missed.forEach { m ->
+            val sameDay = posts.between(Instant.EPOCH, clock.instant().plus(Duration.ofDays(2)))
+                .filter {
+                    it.destinationId == m.destinationId &&
+                        it.slotDate == m.slotDate &&
+                        it.id != m.id &&
+                        it.state != PostState.CANCELLED
+                }
+            assertEquals(emptyList(), sameDay, "a catch-up needs a person")
+        }
+    }
+
+    @Test
+    fun `a person moving posts while the planner runs never breaks a group's day`(): Unit = withKit {
+        repeat(3) { product("p$it") }
+        val ids = groups(accountsCount = 2, groups = 6)
+        approveAll()
+        scheduler.tick()
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+        val jobs = posts.inStates(listOf(PostState.PLANNED)).map { p ->
+            pool.submit { scheduler.push(p.id, owner, PermissionOverrides.NONE) }
+        } + (1..6).map {
+            pool.submit {
+                clock.advance(Duration.ofSeconds(1))
+                runBlocking { scheduler.tick() }
+            }
+        }
+        jobs.forEach { it.get(60, java.util.concurrent.TimeUnit.SECONDS) }
+        pool.shutdown()
+        val counted = posts.between(Instant.EPOCH, clock.instant().plus(Duration.ofDays(3)))
+            .filter { it.state in autopost.core.domain.PostStates.COUNTED }
+        for (id in ids) {
+            counted.filter { it.destinationId == id }.groupBy { it.slotDate }.forEach { (day, list) ->
+                assertEquals(1, list.size, "group $id on $day")
+            }
+        }
+    }
 }

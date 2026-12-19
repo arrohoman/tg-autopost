@@ -4,8 +4,10 @@ import autopost.core.data.CatalogProduct
 import autopost.core.data.DestinationView
 import autopost.core.data.Post
 import autopost.core.data.PostText
+import autopost.core.data.ProductRepository
 import autopost.core.data.ReadyPost
 import autopost.core.domain.AppSettings
+import autopost.core.domain.DraftCheck
 import autopost.core.domain.FillDecision
 import autopost.core.domain.FillRules
 import autopost.core.domain.HoldReason
@@ -14,6 +16,7 @@ import autopost.core.domain.Outcome
 import autopost.core.domain.PostState
 import autopost.core.domain.PreviewRules
 import autopost.core.domain.PriceText
+import autopost.core.domain.ProductFacts
 import autopost.core.domain.ReadyPostStates
 import autopost.pipeline.ImageService
 import autopost.pipeline.TemplateWords
@@ -41,8 +44,7 @@ internal class Filler(
     suspend fun fill(p: Post, ready: ReadyPost, destination: DestinationView): Filled {
         val product = stores.products.product(p.productId) ?: return Filled.End(PostState.CANCELLED, "the product is gone")
         val text = approvedWords(ready, product) ?: return hold(HoldReason.WORDS_CHANGED)
-        val paused = stores.products.postingPaused(product.id)
-        return when (val d = FillRules.decide(product.state, product.inStock, paused, product.price, "{price}" in text.text)) {
+        return when (val d = FillRules.decide(facts(stores.products, product))) {
             FillDecision.Cancel -> Filled.End(PostState.CANCELLED, "the product was delisted or archived")
             FillDecision.Skip -> Filled.End(PostState.SKIPPED, "sold out or paused")
             is FillDecision.Hold -> hold(d.reason)
@@ -64,6 +66,9 @@ internal class Filler(
         product: CatalogProduct,
         destination: DestinationView,
     ): Filled {
+        // Words with a link go only where the destination's rules allow links now, whatever they allowed at approval.
+        val linksAllowed = stores.destinations.rules(destination.id)?.effective?.linksAllowed == true
+        if (usesLink(text.text) && !linksAllowed) return hold(HoldReason.LINK_NOT_ALLOWED)
         val shown = shownWords(price, text, product) ?: return hold(HoldReason.LINK_NOT_SET)
         val image = when (val i = image(ready, product, destination)) {
             is ImageStep.Hold -> return hold(i.reason)
@@ -111,6 +116,22 @@ internal class Filler(
 
     companion object {
         private val LINK_WORDS = Regex("""\{(link|support)\}""")
+
+        /** Words that use {link} or {support}, or show a typed link or @name. */
+        fun usesLink(words: String): Boolean =
+            LINK_WORDS.containsMatchIn(words) || DraftCheck.typedLinks(words.replace(ANY_WORD, " ")).isNotEmpty()
+
+        /** What the fill step and the planner need to know about a product now (Sprint 5's conditions included). */
+        fun facts(products: ProductRepository, product: CatalogProduct) = ProductFacts(
+            state = product.state,
+            inStock = product.inStock,
+            paused = products.postingPaused(product.id),
+            price = product.price,
+            priceHeld = product.priceHeld,
+            leftSource = !products.inLastGoodLoad(product.id),
+        )
+
+        private val ANY_WORD = Regex("""\{[a-z_]+\}""")
 
         fun imageValues(product: CatalogProduct): Map<String, String> =
             mapOf("title" to product.title, "description" to product.description)

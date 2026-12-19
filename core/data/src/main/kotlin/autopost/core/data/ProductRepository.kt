@@ -287,6 +287,16 @@ class ProductRepository(
         db.botQueries.pausedProducts().executeAsList().mapNotNull { id -> q.productById(id).executeAsOneOrNull()?.toProduct() }
     }
 
+    /**
+     * Whether the product was in its source's last good load (Sprint 5's condition for the planner: a product that fell
+     * off its feed or page is never planned). A source with no counted loads (a channel) keeps every product.
+     */
+    fun inLastGoodLoad(productId: Long): Boolean = DbLock.run {
+        val p = q.productById(productId).executeAsOneOrNull() ?: return@run false
+        val loads = q.sourceById(p.source_id).executeAsOne().good_loads
+        loads == 0L || p.seen_in_load >= loads
+    }
+
     fun postingPaused(productId: Long): Boolean = DbLock.run { db.botQueries.productPause(productId).executeAsOneOrNull() != null }
 
     fun markAlerted(productId: Long): Unit = DbLock.run { q.markAlerted(clock.instant().toEpochMilli(), productId) }

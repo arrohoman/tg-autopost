@@ -112,6 +112,11 @@ class PostRepository(private val db: AutopostDatabase, private val clock: Clock,
         q.fill(text, imageFile, if (dryRun) 1 else 0, id)
     }
 
+    /** When the account last sent (or began to send) a post, or null: the gap between its posts holds at send time too. */
+    fun lastSendAt(accountId: Long): Instant? = DbLock.run {
+        q.lastSendAt(accountId).executeAsOneOrNull()?.MAX?.let(Instant::ofEpochMilli)
+    }
+
     fun logSend(entry: SendLogEntry): Unit = DbLock.run {
         q.logSend(entry.postId, entry.at.toEpochMilli(), entry.mode, entry.text, entry.imageFile, entry.imageSha256)
     }

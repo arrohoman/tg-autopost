@@ -15,6 +15,9 @@ import autopost.core.data.ScheduleKind
 import autopost.core.domain.Action
 import autopost.core.domain.AppSettings
 import autopost.core.domain.Booked
+import autopost.core.domain.Ceilings
+import autopost.core.domain.CommunityStage
+import autopost.core.domain.EffectiveRules
 import autopost.core.domain.FillRules
 import autopost.core.domain.HoldReason
 import autopost.core.domain.Outcome
@@ -28,6 +31,7 @@ import autopost.core.domain.Planner
 import autopost.core.domain.PostState
 import autopost.core.domain.PostStates
 import autopost.core.domain.PostType
+import autopost.core.domain.PostingMode
 import autopost.core.domain.PreFlight
 import autopost.core.domain.PreFlightFacts
 import autopost.core.domain.PreviewRules
@@ -93,6 +97,9 @@ class Scheduler(
     private val log = setup.log
     private val filler = Filler(stores, images, setup.settings, setup.captionLimit)
 
+    /** One lock for every change to the schedule: the planner's runs and every person's move, push or re-plan. */
+    private val scheduleLock = Any()
+
     @Volatile private var lastPlan: Instant = Instant.EPOCH
 
     suspend fun tick(): TickReport {
@@ -149,7 +156,13 @@ class Scheduler(
     }
 
     /** Plans the next day with what may be posted, within every limit. Returns how many posts were planned. */
-    private fun plan(now: Instant): Int {
+    private fun plan(now: Instant): Int = synchronized(scheduleLock) { planLocked(now) }
+
+    /**
+     * Under [scheduleLock]: the bookings the planner reads and the posts it saves are never mixed with a person's move
+     * in between, so the two together can never break a cap or a gap (guardrail 2).
+     */
+    private fun planLocked(now: Instant): Int {
         val slots = planSlots(now)
         val destinations = slots.map { it.destinationId }.toSet().associateWith { stores.destination(it) }
         val saved = posts.plan(
@@ -180,18 +193,26 @@ class Scheduler(
     private fun planDestinations(): List<PlanDestination> = stores.destinations.list().mapNotNull { d ->
         val language = languageOf(d.id) ?: return@mapNotNull null
         val rules = stores.destinations.rules(d.id)?.effective ?: return@mapNotNull null
-        PlanDestination(d.id, d.accountId, d.timeZone, rules, language).takeIf { mayPostTo(d) }
+        PlanDestination(d.id, d.accountId, d.timeZone, rules, language).takeIf { mayPostTo(d, rules) }
     }
 
-    /** A valid permission record, not paused, still a member, and its account not paused (guardrails 1 and 3). */
-    private fun mayPostTo(d: DestinationView): Boolean =
-        d.permission is PermissionState.Valid && d.pause == null && d.isMember && stores.health.card(d.accountId).pause == null
+    /**
+     * At the Posting stage with a valid permission record (guardrail 1), the app posts there (Automatic, not Assisted),
+     * not paused, still a member, and its account not paused (guardrail 3).
+     */
+    private fun mayPostTo(d: DestinationView, rules: EffectiveRules): Boolean = d.stage == CommunityStage.POSTING &&
+        d.permission is PermissionState.Valid &&
+        rules.postingMode == PostingMode.AUTOMATIC &&
+        d.pause == null &&
+        d.isMember &&
+        stores.health.card(d.accountId).pause == null
 
     private fun planPosts(languages: Set<String>): List<PlanPost> = stores.readyPosts.live()
         .filter { it.state == ReadyPostState.APPROVED && it.language in languages }
         .mapNotNull { r ->
             val product = stores.products.product(r.productId) ?: return@mapNotNull null
-            if (!FillRules.plannable(product.state, product.inStock, stores.products.postingPaused(product.id))) return@mapNotNull null
+            if (!FillRules.plannable(Filler.facts(stores.products, product))) return@mapNotNull null
+            val words = stores.texts.byId(r.postTextId)?.text.orEmpty()
             val layout = r.template?.let { stores.images.template(it.id, it.version) }?.layout
             if (layout != null && !TemplateWords.hasLanguage(layout, r.language)) return@mapNotNull null
             val showsLink = layout != null && TemplateWords.showsLink(layout, r.language, Filler.imageValues(product)) != false
@@ -202,6 +223,7 @@ class Scheduler(
                 productType = product.productType,
                 postType = if (r.template != null) PostType.PHOTO else PostType.TEXT,
                 showsLink = showsLink,
+                usesLink = Filler.usesLink(words),
                 textHash = r.contentHash,
             )
         }
@@ -221,7 +243,12 @@ class Scheduler(
     private suspend fun sendDue(now: Instant): Pair<Int, Int> {
         var sent = 0
         var held = 0
-        val due = posts.inStates(listOf(PostState.QUEUED)).filter { it.slot <= now }.groupBy { it.accountId }.map { it.value.first() }
+        // The account's gap holds at send time too: a post whose account sent less than the minimum gap ago waits a tick.
+        // If it waits past its grace it is Missed, never sent in a burst (guardrails 2 and 13).
+        val minGap = Duration.ofMinutes(Ceilings.ACCOUNT_GAP_MIN_MINUTES.toLong())
+        val due = posts.inStates(listOf(PostState.QUEUED)).filter { it.slot <= now }.groupBy { it.accountId }
+            .filter { (account, _) -> posts.lastSendAt(account)?.let { Duration.between(it, now) >= minGap } ?: true }
+            .map { it.value.first() }
         for (p in due) {
             when (process(p, now)) {
                 PostState.SENT -> sent++
@@ -268,7 +295,10 @@ class Scheduler(
 
     private suspend fun preFlight(p: Post, destination: DestinationView, now: Instant): HoldReason? {
         val chat = sender.chatFacts(destination)
+        val rules = stores.destinations.rules(destination.id)?.effective
         val facts = PreFlightFacts(
+            postingStage = destination.stage == CommunityStage.POSTING,
+            automatic = rules?.postingMode == PostingMode.AUTOMATIC,
             isMember = chat.isMember,
             canSend = chat.canSend,
             slowModeUntil = chat.slowModeUntil,
@@ -369,6 +399,14 @@ class Scheduler(
     }
 
     private fun replan(
+        postId: Long,
+        person: Person,
+        overrides: PermissionOverrides,
+        kind: ScheduleKind,
+        pick: (PlanDestination, List<Booked>) -> Instant?,
+    ): Outcome<Post, ScheduleRefusal> = synchronized(scheduleLock) { replanLocked(postId, person, overrides, kind, pick) }
+
+    private fun replanLocked(
         postId: Long,
         person: Person,
         overrides: PermissionOverrides,

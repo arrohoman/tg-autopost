@@ -45,31 +45,54 @@ class PlannerTest {
         assertEquals(setOf(PostState.EXPIRED, PostState.SKIPPED, PostState.CANCELLED, PostState.CLOSED), m.finalStates)
     }
 
+    private val usd = Money(499, "USD")
+    private val good = ProductFacts(ProductState.ACTIVE, inStock = true, paused = false, price = usd, priceHeld = false, leftSource = false)
+
     @Test
-    fun `fill skips sold out, cancels delisted, uses the last price while checks fail and holds a post with no USD price`() {
-        val usd = Money(499, "USD")
-        assertEquals(FillDecision.Fill(usd), FillRules.decide(ProductState.ACTIVE, true, false, usd, needsPrice = true))
-        assertEquals(FillDecision.Fill(usd), FillRules.decide(ProductState.UNKNOWN, true, false, usd, needsPrice = true))
-        assertEquals(FillDecision.Skip, FillRules.decide(ProductState.SOLD_OUT, false, false, usd, needsPrice = true))
-        assertEquals(FillDecision.Skip, FillRules.decide(ProductState.UNKNOWN, false, false, usd, needsPrice = true))
-        assertEquals(FillDecision.Skip, FillRules.decide(ProductState.ACTIVE, true, paused = true, price = usd, needsPrice = true))
-        assertEquals(FillDecision.Cancel, FillRules.decide(ProductState.DELISTED, true, false, usd, needsPrice = true))
-        assertEquals(FillDecision.Cancel, FillRules.decide(ProductState.ARCHIVED, true, false, usd, needsPrice = true))
-        assertEquals(FillDecision.Hold(HoldReason.NO_PRICE), FillRules.decide(ProductState.ACTIVE, true, false, null, needsPrice = true))
+    fun `fill skips sold out, cancels delisted, uses the last price while checks fail and holds a post with no real USD price`() {
+        assertEquals(FillDecision.Fill(usd), FillRules.decide(good))
+        assertEquals(FillDecision.Fill(usd), FillRules.decide(good.copy(state = ProductState.UNKNOWN)))
+        assertEquals(FillDecision.Skip, FillRules.decide(good.copy(state = ProductState.SOLD_OUT, inStock = false)))
+        assertEquals(FillDecision.Skip, FillRules.decide(good.copy(state = ProductState.UNKNOWN, inStock = false)))
+        assertEquals(FillDecision.Skip, FillRules.decide(good.copy(paused = true)))
+        assertEquals(FillDecision.Skip, FillRules.decide(good.copy(leftSource = true)), "fell off its feed")
+        assertEquals(FillDecision.Cancel, FillRules.decide(good.copy(state = ProductState.DELISTED)))
+        assertEquals(FillDecision.Cancel, FillRules.decide(good.copy(state = ProductState.ARCHIVED)))
+        assertEquals(FillDecision.Hold(HoldReason.NO_PRICE), FillRules.decide(good.copy(price = null)), "even when the words show no price")
         assertEquals(
-            FillDecision.Hold(HoldReason.PRICE_NOT_USD),
-            FillRules.decide(ProductState.ACTIVE, true, false, Money(499, "EUR"), true),
+            FillDecision.Hold(HoldReason.PRICE_HELD),
+            FillRules.decide(good.copy(priceHeld = true)),
+            "a price jump waits for a person",
         )
-        assertTrue(FillRules.plannable(ProductState.UNKNOWN, inStock = true, paused = false))
-        assertFalse(FillRules.plannable(ProductState.UNKNOWN, inStock = false, paused = false))
-        assertFalse(FillRules.plannable(ProductState.ACTIVE, inStock = true, paused = true))
+        assertEquals(FillDecision.Hold(HoldReason.PRICE_NOT_USD), FillRules.decide(good.copy(price = Money(499, "EUR"))))
+        assertTrue(FillRules.plannable(good.copy(state = ProductState.UNKNOWN)))
+        for (bad in listOf(
+            good.copy(state = ProductState.UNKNOWN, inStock = false),
+            good.copy(paused = true),
+            good.copy(price = null),
+            good.copy(priceHeld = true),
+            good.copy(leftSource = true),
+        )) {
+            assertFalse(FillRules.plannable(bad), "$bad")
+        }
     }
 
     @Test
     fun `pre-flight holds for every missing condition`() {
-        val ok = PreFlightFacts(true, true, null, true, false, false)
+        val ok = PreFlightFacts(
+            postingStage = true,
+            automatic = true,
+            isMember = true,
+            canSend = true,
+            slowModeUntil = null,
+            permissionValid = true,
+            destinationPaused = false,
+            accountPaused = false,
+        )
         assertNull(PreFlight.check(ok, start))
         assertEquals(HoldReason.PERMISSION, PreFlight.check(ok.copy(permissionValid = false), start))
+        assertEquals(HoldReason.NOT_POSTING, PreFlight.check(ok.copy(postingStage = false), start), "taken out of Posting")
+        assertEquals(HoldReason.ASSISTED, PreFlight.check(ok.copy(automatic = false), start), "a person posts there")
         assertEquals(HoldReason.NOT_A_MEMBER, PreFlight.check(ok.copy(isMember = false), start))
         assertEquals(HoldReason.NO_SEND_RIGHTS, PreFlight.check(ok.copy(canSend = false), start))
         assertEquals(HoldReason.SLOW_MODE, PreFlight.check(ok.copy(slowModeUntil = start.plusSeconds(60)), start))
@@ -87,6 +110,9 @@ class PlannerTest {
         val post = PlanPost(10, 1, "es", ProductType.GAME_COINS, PostType.PHOTO, showsLink = true, textHash = "t")
         val slots = Planner.plan(Planner.Request(start, start.plus(Duration.ofDays(1)), d, listOf(post), emptyList()), Random(1))
         assertEquals(setOf(2L), slots.map { it.destinationId }.toSet())
+        val words = post.copy(showsLink = false, usesLink = true)
+        val byWords = Planner.plan(Planner.Request(start, start.plus(Duration.ofDays(1)), d, listOf(words), emptyList()), Random(1))
+        assertEquals(setOf(2L), byWords.map { it.destinationId }.toSet(), "link words too")
     }
 
     @Test

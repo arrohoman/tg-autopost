@@ -19,7 +19,7 @@ CREATE TABLE post (
     created_at_ms INTEGER NOT NULL
 );
 
-CREATE UNIQUE INDEX post_send_key ON post(send_key) WHERE state NOT IN ('MISSED', 'SKIPPED', 'EXPIRED', 'CANCELLED');
+CREATE UNIQUE INDEX post_send_key ON post(send_key) WHERE state NOT IN ('SKIPPED', 'EXPIRED', 'CANCELLED');
 
 CREATE INDEX post_by_state ON post(state, slot_at_ms);
 
@@ -109,7 +109,7 @@ between:
 SELECT * FROM post WHERE slot_at_ms >= ? AND slot_at_ms < ? ORDER BY slot_at_ms, id;
 
 keyTaken:
-SELECT COUNT(*) FROM post WHERE send_key = ? AND state NOT IN ('MISSED', 'SKIPPED', 'EXPIRED', 'CANCELLED');
+SELECT COUNT(*) FROM post WHERE send_key = ? AND state NOT IN ('SKIPPED', 'EXPIRED', 'CANCELLED');
 
 setState:
 UPDATE post SET state = ?, state_at_ms = ?, reason = ? WHERE id = ?;
@@ -119,6 +119,9 @@ UPDATE post SET filled_text = ?, image_file = ?, dry_run = ? WHERE id = ?;
 
 markSent:
 UPDATE post SET state = 'SENT', state_at_ms = ?, sent_at_ms = ?, reason = NULL WHERE id = ?;
+
+lastSendAt:
+SELECT MAX(COALESCE(sent_at_ms, state_at_ms)) FROM post WHERE account_id = ? AND state IN ('SENDING', 'SENT', 'UNKNOWN', 'CLOSED');
 
 logSend:
 INSERT INTO send_log (post_id, at_ms, mode, text, image_file, image_sha256) VALUES (?, ?, ?, ?, ?, ?);
