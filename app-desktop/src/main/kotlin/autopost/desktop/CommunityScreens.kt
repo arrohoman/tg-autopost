@@ -3,12 +3,9 @@ package autopost.desktop
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
@@ -145,10 +142,7 @@ private fun DestinationWindow(d: DestinationView, communities: CommunityService,
     var tab by remember { mutableStateOf(DestinationTab.OVERVIEW) }
     DialogWindow(onCloseRequest = onClose, state = rememberDialogState(size = DpSize(780.dp, 760.dp)), title = d.title) {
         MaterialTheme {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            ScrollingColumn(padding = 16.dp) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DestinationTab.entries.forEach { t ->
                         if (t == tab) {

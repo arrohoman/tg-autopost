@@ -82,7 +82,7 @@ fun AccountsSection(telegram: TelegramService) {
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(Strings["accounts.heading"], style = MaterialTheme.typography.titleMedium)
-        if (telegram.usesTestDc) Text(Strings["accounts.testDc"], style = MaterialTheme.typography.bodySmall)
+        if (telegram.usesTestDc) TestServerWarning()
         cards.forEach { card ->
             AccountCardView(
                 card = card,
@@ -450,7 +450,7 @@ fun SignInDialog(signIn: TelegramSignIn, usesTestDc: Boolean, onClose: () -> Uni
                 Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
                     Text(Strings["signin.notice"], modifier = Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall)
                 }
-                if (usesTestDc) Text(Strings["signin.testDc"], style = MaterialTheme.typography.bodySmall)
+                if (usesTestDc) TestServerWarning()
                 SignInStepContent(view.state, input, onInput = { input = it })
                 stepError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 view.fault?.let { Text(Strings["signin.fault"], color = MaterialTheme.colorScheme.error) }

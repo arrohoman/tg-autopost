@@ -6,8 +6,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -267,10 +265,7 @@ private fun HomeScreen(
     val approvals = launch.approvals
     Column(modifier = Modifier.fillMaxSize()) {
         if (launch.dryRunForced) DryRunBanner(launch.profile)
-        Column(
-            modifier = Modifier.padding(24.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+        ScrollingColumn {
             Text(Strings["home.heading"], style = MaterialTheme.typography.headlineSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(Strings.format("home.signedInAs", person.name, Strings["role.${person.role.name}"]))
