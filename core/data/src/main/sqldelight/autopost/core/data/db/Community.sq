@@ -45,3 +45,6 @@ UPDATE community SET stage = ?, updated_at_ms = ? WHERE id = ?;
 
 setTimeZone:
 UPDATE community SET time_zone = ?, updated_at_ms = ? WHERE id = ?;
+
+setDryRun:
+UPDATE community SET dry_run = ?, updated_at_ms = ? WHERE id = ?;

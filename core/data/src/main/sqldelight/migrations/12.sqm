@@ -1,0 +1,5 @@
+-- v12 -> v13: slow-mode waits per group (Sprint 11). A post Telegram asked to wait goes only after the wait, in full.
+CREATE TABLE destination_wait (
+    community_id INTEGER NOT NULL PRIMARY KEY REFERENCES community(id),
+    until_ms INTEGER NOT NULL
+);

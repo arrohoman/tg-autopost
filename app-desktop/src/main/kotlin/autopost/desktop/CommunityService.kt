@@ -12,6 +12,7 @@ import autopost.core.domain.CommunityStage
 import autopost.core.domain.DestinationResume
 import autopost.core.domain.Outcome
 import autopost.core.domain.PermissionRecord
+import autopost.core.domain.PermissionState
 import autopost.core.domain.Person
 import autopost.core.domain.RuleSet
 import autopost.core.domain.RulesToSave
@@ -42,6 +43,9 @@ sealed interface RefreshProblem {
  * The Communities screen's side: reads an account's groups on one press, keeps destinations, permission records,
  * stages, pauses and rules, and pauses every destination whose permission review date has passed.
  */
+/** What the Go live switch did. */
+enum class LiveSwitch { Done, NotFound, OwnerOnly, BuildIsDryRun, NeedsPermission }
+
 /** What saving a destination's rules did. */
 sealed interface RulesSave {
     data class Saved(val saved: RulesToSave) : RulesSave
@@ -58,6 +62,8 @@ class CommunityService(
     private val telegram: TelegramService,
     /** The person using the app now: every change is logged under them (Sprint 8). */
     private val person: () -> Person = { Person.owner() },
+    /** Whether this build may send for real at all ([LiveGate], guardrail 12). */
+    private val buildMayGoLive: () -> Boolean = { false },
 ) {
     private val repo = services.destinations
     private val log = services.logs.logger(autopost.core.logging.LogChannel.APP, "communities")
@@ -143,6 +149,28 @@ class CommunityService(
         TeamPermissions.allows(person(), Action.AUTO_APPROVE, services.team.overrides())
 
     private fun actor(): String = person().id
+
+    /** Only the owner sees the Go live switch (guardrail 12: only the owner switches a destination live). */
+    fun maySwitchLive(): Boolean = TeamPermissions.allows(person(), Action.SWITCH_LIVE, services.team.overrides())
+
+    /**
+     * Switches a destination live or back to dry run. Going live needs the owner, a build allowed to send for real, the
+     * Posting stage and a valid permission record (guardrails 1 and 12). Back to dry run is always allowed to the owner.
+     */
+    fun setLive(id: Long, live: Boolean): LiveSwitch {
+        val d = repo.byId(id) ?: return LiveSwitch.NotFound
+        val refusal = when {
+            !maySwitchLive() -> LiveSwitch.OwnerOnly
+            !live -> null
+            !buildMayGoLive() -> LiveSwitch.BuildIsDryRun
+            d.stage != CommunityStage.POSTING || d.permission !is PermissionState.Valid -> LiveSwitch.NeedsPermission
+            else -> null
+        }
+        if (refusal != null) return refusal
+        repo.setLive(id, live, actor())
+        refreshList()
+        return LiveSwitch.Done
+    }
 
     /** False when [zone] is not a time zone name such as Asia/Dhaka. */
     fun setTimeZone(id: Long, zone: String): Boolean {

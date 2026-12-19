@@ -100,6 +100,12 @@ class BotRunner(private val services: AppServices, approvals: Approvals, profile
     /** A 6-digit code for [personId], good for 10 minutes. Only the owner calls this, from Settings. */
     fun pairingCode(personId: String): String = bot.pairingCode(personId)
 
+    /** Sends [text] to the owner through the bot, if a token is saved and the owner is paired. Never blocks the caller. */
+    fun alertOwner(text: String) {
+        if (!hasToken()) return
+        services.scope.launch { runCatching { bot.alertOwner(text) } }
+    }
+
     private companion object {
         /** A bot token: the bot's number, a colon, then at least 30 letters, digits, dashes or underscores. */
         val TOKEN = Regex("[0-9]{5,15}:[A-Za-z0-9_-]{30,64}")

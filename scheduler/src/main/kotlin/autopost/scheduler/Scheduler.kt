@@ -21,6 +21,7 @@ import autopost.core.domain.EffectiveRules
 import autopost.core.domain.FillRules
 import autopost.core.domain.HoldReason
 import autopost.core.domain.Outcome
+import autopost.core.domain.PauseReason
 import autopost.core.domain.PermissionOverrides
 import autopost.core.domain.PermissionState
 import autopost.core.domain.Person
@@ -36,6 +37,7 @@ import autopost.core.domain.PreFlight
 import autopost.core.domain.PreFlightFacts
 import autopost.core.domain.PreviewRules
 import autopost.core.domain.ReadyPostState
+import autopost.core.domain.SendAction
 import autopost.core.domain.SendKey
 import autopost.core.domain.TeamPermissions
 import autopost.pipeline.ImageService
@@ -70,6 +72,13 @@ class SchedulerSetup(
     val captionLimit: () -> Int = { PreviewRules.TELEGRAM_CAPTION_LIMIT },
     val random: Random = Random(),
     val log: (String) -> Unit = {},
+    /**
+     * Whether this account may really send (Sprint 11, guardrail 12): a release build not forced into dry run, or a dev
+     * build on Telegram's test environment. A post goes live only if this and its destination's live switch both say so.
+     */
+    val mayGoLive: (accountId: Long) -> Boolean = { false },
+    /** Tells the owner something needs them now (the approval bot and the log). */
+    val alert: (String) -> Unit = {},
 )
 
 /** Why a person's schedule change did nothing. */
@@ -95,6 +104,8 @@ class Scheduler(
     private val posts = stores.posts
     private val random = setup.random
     private val log = setup.log
+    private val mayGoLive = setup.mayGoLive
+    private val alert = setup.alert
     private val filler = Filler(stores, images, setup.settings, setup.captionLimit)
 
     /** One lock for every change to the schedule: the planner's runs and every person's move, push or re-plan. */
@@ -246,8 +257,12 @@ class Scheduler(
         // The account's gap holds at send time too: a post whose account sent less than the minimum gap ago waits a tick.
         // If it waits past its grace it is Missed, never sent in a burst (guardrails 2 and 13).
         val minGap = Duration.ofMinutes(Ceilings.ACCOUNT_GAP_MIN_MINUTES.toLong())
-        val due = posts.inStates(listOf(PostState.QUEUED)).filter { it.slot <= now }.groupBy { it.accountId }
+        // A wait Telegram asked for (a flood wait on the account, slow mode in a group) is obeyed in full (guardrail 3).
+        val due = posts.inStates(listOf(PostState.QUEUED))
+            .filter { it.slot <= now && !waiting(posts.destinationWaitUntil(it.destinationId), now) }
+            .groupBy { it.accountId }
             .filter { (account, _) -> posts.lastSendAt(account)?.let { Duration.between(it, now) >= minGap } ?: true }
+            .filter { (account, _) -> !waiting(posts.accountWaitUntil(account), now) }
             .map { it.value.first() }
         for (p in due) {
             when (process(p, now)) {
@@ -259,16 +274,27 @@ class Scheduler(
         return sent to held
     }
 
-    /** Fill, check and send one post. Returns where it ended. */
+    private fun waiting(until: Instant?, now: Instant) = until != null && until > now
+
+    /**
+     * Fill, check and send one post. Returns where it ended. Whether it goes live is decided here, once, from the
+     * destination's live switch as it is now and this build's live policy; it is written on the post before any send.
+     */
     private suspend fun process(p: Post, now: Instant): PostState? {
         val (destination, filled) = when (val r = prepare(p)) {
             is Prepared.Go -> r.destination to r.filled
             is Prepared.Stop -> return end(p, r.end.state, r.end.reason)
         }
+        val ready = markFilled(p, destination, filled) ?: return null
+        preFlight(ready, destination, filled, now)?.let { return end(p, PostState.HELD, it.name) }
+        return send(ready, destination, filled)
+    }
+
+    /** Filled, with the exact words and image, and whether it goes live; the post as it is now, or null if it moved on. */
+    private fun markFilled(p: Post, destination: DestinationView, filled: Filled.Ready): Post? {
         posts.move(p.id, PostState.FILLED, null, ACTOR) ?: return null
-        posts.fill(p.id, filled.text, filled.image?.toString(), dryRun = p.dryRun || sender.mode == DryRunSender.MODE)
-        preFlight(p, destination, now)?.let { return end(p, PostState.HELD, it.name) }
-        return send(p, destination, filled)
+        posts.fill(p.id, filled.text, filled.image?.toString(), dryRun = destination.dryRun || !mayGoLive(p.accountId))
+        return posts.byId(p.id)
     }
 
     private sealed interface Prepared {
@@ -293,8 +319,9 @@ class Scheduler(
         }
     }
 
-    private suspend fun preFlight(p: Post, destination: DestinationView, now: Instant): HoldReason? {
-        val chat = sender.chatFacts(destination)
+    private suspend fun preFlight(p: Post, destination: DestinationView, filled: Filled.Ready, now: Instant): HoldReason? {
+        val chat = sender.chatFacts(p, destination) ?: return HoldReason.NOT_CONNECTED
+        if (filled.image != null && !chat.canSendPhotos) return HoldReason.MEDIA_FORBIDDEN
         val rules = stores.destinations.rules(destination.id)?.effective
         val facts = PreFlightFacts(
             postingStage = destination.stage == CommunityStage.POSTING,
@@ -311,13 +338,52 @@ class Scheduler(
 
     private suspend fun send(p: Post, destination: DestinationView, filled: Filled.Ready): PostState? {
         val sending = posts.move(p.id, PostState.SENDING, null, ACTOR) ?: return null
-        return when (val r = sender.send(sending, destination, filled.text, filled.image)) {
+        val typing = stores.destinations.rules(destination.id)?.effective?.typingStatus == true
+        return when (val r = sender.send(sending, destination, filled.text, filled.image, typing)) {
             SendOutcome.Sent -> end(p, PostState.SENT, null)
-            is SendOutcome.Failed -> {
-                posts.move(p.id, PostState.FAILED, r.reason, ACTOR)
-                end(p, PostState.HELD, HoldReason.SEND_FAILED.name)
+            // Nothing is known: the post is checked in the chat on the next tick, then Sent or Held, never sent again.
+            SendOutcome.NoAnswer -> end(p, PostState.UNKNOWN, "no answer from Telegram")
+            is SendOutcome.Refused -> refused(p, destination, r)
+        }
+    }
+
+    /** The error table's action for a refused send (guardrail 3). */
+    private fun refused(p: Post, destination: DestinationView, r: SendOutcome.Refused): PostState? {
+        val now = clock.instant()
+        return when (val a = r.action) {
+            is SendAction.WaitAccount -> {
+                posts.waitAccount(p.accountId, now.plusSeconds(a.seconds), ACTOR)
+                end(p, PostState.QUEUED, "flood wait: the account waits ${a.seconds} seconds")
+            }
+            is SendAction.WaitPost -> {
+                posts.waitDestination(p.destinationId, now.plusSeconds(a.seconds), ACTOR)
+                end(p, PostState.QUEUED, "slow mode: this group waits ${a.seconds} seconds")
+            }
+            SendAction.PauseAccount -> {
+                stores.health.pause(p.accountId, PauseReason.WARNING, ACTOR)
+                alert(AlertTexts.accountLimited(p.accountId, r.detail))
+                failed(p, r.detail, HoldReason.ACCOUNT_LIMITED)
+            }
+            SendAction.PauseDestination -> {
+                stores.destinations.pause(p.destinationId, ACTOR)
+                alert(AlertTexts.groupForbidden(destination.title, r.detail))
+                failed(p, r.detail, HoldReason.GROUP_FORBIDDEN)
+            }
+            SendAction.HoldMediaForbidden -> {
+                alert(AlertTexts.mediaForbidden(destination.title))
+                failed(p, r.detail, HoldReason.MEDIA_FORBIDDEN)
+            }
+            SendAction.RetryNetwork, SendAction.HoldAndAlert -> {
+                alert(AlertTexts.sendFailed(destination.title, r.detail))
+                failed(p, r.detail, HoldReason.SEND_FAILED)
             }
         }
+    }
+
+    /** Failed, then held for a person, in one transaction, so a crash never leaves a post Failed with nobody to see it. */
+    private fun failed(p: Post, detail: String, reason: HoldReason): PostState? = posts.atomically {
+        posts.move(p.id, PostState.FAILED, detail, ACTOR)
+        end(p, PostState.HELD, reason.name)
     }
 
     private fun end(p: Post, state: PostState, reason: String?): PostState? = posts.move(p.id, state, reason, ACTOR)?.state

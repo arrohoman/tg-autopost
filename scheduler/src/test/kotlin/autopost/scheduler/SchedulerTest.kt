@@ -59,6 +59,7 @@ import java.time.ZoneOffset
 import java.util.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -88,11 +89,20 @@ class SchedulerTest {
                 settings
             }, { PermissionOverrides.NONE })
         val stores = SchedulerStores(posts, readyPosts, texts, products, SchedulerPlaces(destinations, health), images)
-        val sender = DryRunSender(posts, clock)
+        val chat = FakeChat()
+        var liveAllowed = false
+        val alerts = mutableListOf<String>()
+        val sender = RoutingSender(DryRunSender(posts, clock), TelegramSender({ chat }, posts, clock, Random(3), pause = {}))
         var scheduler = newScheduler()
         val productIds = mutableListOf<Long>()
 
-        fun newScheduler() = Scheduler(stores, sender, images = null, SchedulerSetup({ settings }, random = Random(7)), clock)
+        fun newScheduler() = Scheduler(
+            stores,
+            sender,
+            images = null,
+            SchedulerSetup({ settings }, random = Random(7), mayGoLive = { liveAllowed }, alert = { alerts += it }),
+            clock,
+        )
 
         private suspend fun write(r: DraftRequest): Outcome<Draft, WriterError> = Outcome.Ok(
             if (r.linksAllowed) {
@@ -242,7 +252,13 @@ class SchedulerTest {
             posts.move(it.id, PostState.FILLED, null, "test")
             posts.move(it.id, PostState.SENDING, null, "test")
         }
-        sender.send(checkNotNull(posts.byId(due[0].id)), checkNotNull(destinations.byId(due[0].destinationId)), "words", null)
+        sender.send(
+            checkNotNull(posts.byId(due[0].id)),
+            checkNotNull(destinations.byId(due[0].destinationId)),
+            "words",
+            null,
+            typing = false,
+        )
         val logged = posts.sendLogCount()
         // The app starts again, a while later.
         scheduler = newScheduler()
@@ -471,4 +487,204 @@ class SchedulerTest {
             }
         }
     }
+
+    // ---- Sprint 11: live sending
+
+    private fun Kit.goLive(ids: List<Long>) {
+        liveAllowed = true
+        ids.forEach { assertTrue(destinations.setLive(it, live = true, "owner")) }
+    }
+
+    /** The next post planned in a group other than [otherThan]'s. */
+    private fun Kit.nextIn(otherThan: autopost.core.data.Post): autopost.core.data.Post =
+        posts.inStates(listOf(PostState.PLANNED, PostState.QUEUED)).filter { it.destinationId != otherThan.destinationId }.minBy { it.slot }
+
+    private suspend fun Kit.firstLivePost(): autopost.core.data.Post {
+        scheduler.tick()
+        return posts.inStates(listOf(PostState.PLANNED, PostState.QUEUED)).minBy { it.slot }
+    }
+
+    @Test
+    fun `only a destination switched live, in a build allowed to send, reaches Telegram`(): Unit = withKit {
+        product("a")
+        val ids = groups(accountsCount = 1, groups = 2)
+        approveAll()
+        assertTrue(destinations.setLive(ids[0], live = true, "owner"))
+        liveAllowed = false // a dev build off the test DC: nothing is live
+        runUntil(Instant.parse("2026-12-21T21:00:00Z"))
+        assertEquals(emptyList(), chat.delivered)
+        assertTrue(sent().all { p -> posts.sendLog(p.id).single().mode == "DRY_RUN" && p.dryRun })
+
+        liveAllowed = true
+        runUntil(Instant.parse("2026-12-22T21:00:00Z"))
+        val today = sent().filter { it.slotDate.toString() == "2026-12-22" }
+        val live = today.single { it.destinationId == ids[0] }
+        assertFalse(live.dryRun)
+        assertEquals("LIVE", posts.sendLog(live.id).single().mode)
+        assertEquals(1, chat.delivered.size, "the group still in dry run got no real post")
+        assertTrue(today.single { it.destinationId == ids[1] }.dryRun)
+    }
+
+    @Test
+    fun `a flood wait makes the account wait in full and the post is missed rather than sent late`(): Unit = withKit {
+        product("a")
+        val ids = groups(accountsCount = 1, groups = 1)
+        approveAll()
+        goLive(ids)
+        val post = firstLivePost()
+        chat.next += ChatSendResult.Failed(420, "FLOOD_WAIT_1800")
+        runUntil(post.slot.plus(Duration.ofMinutes(2)))
+        assertEquals(PostState.QUEUED, posts.byId(post.id)?.state)
+        assertTrue(checkNotNull(posts.accountWaitUntil(post.accountId)) > clock.instant().plus(Duration.ofMinutes(20)))
+        runUntil(post.slot.plus(Duration.ofMinutes(40)))
+        assertEquals(PostState.MISSED, posts.byId(post.id)?.state, "the wait outlasted the grace: a person decides")
+        assertEquals(emptyList(), chat.delivered)
+        assertEquals(1, chat.attempts, "nothing was tried during the wait")
+    }
+
+    @Test
+    fun `PEER_FLOOD pauses the account and points the owner to SpamBot, a forbidden group is paused`(): Unit = withKit {
+        product("a")
+        val ids = groups(accountsCount = 1, groups = 2)
+        approveAll()
+        goLive(ids)
+        val post = firstLivePost()
+        chat.next += ChatSendResult.Failed(400, "PEER_FLOOD")
+        runUntil(post.slot.plus(Duration.ofMinutes(2)))
+        assertEquals(HoldReason.ACCOUNT_LIMITED.name, posts.byId(post.id)?.reason)
+        assertTrue(health.card(post.accountId).pause != null)
+        assertTrue(alerts.single().contains("@SpamBot"))
+        val other = nextIn(otherThan = post)
+        runUntil(other.slot.plus(Duration.ofMinutes(2)))
+        assertEquals(PostState.HELD, posts.byId(other.id)?.state, "a paused account sends nothing")
+        assertEquals(HoldReason.ACCOUNT_PAUSED.name, posts.byId(other.id)?.reason)
+        assertEquals(emptyList(), chat.delivered)
+    }
+
+    @Test
+    fun `a group that forbids writing is paused, and one that forbids photos holds the post`(): Unit = withKit {
+        product("a")
+        val ids = groups(accountsCount = 1, groups = 1)
+        approveAll()
+        goLive(ids)
+        val post = firstLivePost()
+        chat.next += ChatSendResult.Failed(403, "CHAT_WRITE_FORBIDDEN")
+        runUntil(post.slot.plus(Duration.ofMinutes(2)))
+        assertEquals(HoldReason.GROUP_FORBIDDEN.name, posts.byId(post.id)?.reason)
+        assertTrue(destinations.byId(ids[0])?.pause != null)
+        assertTrue(alerts.isNotEmpty())
+    }
+
+    @Test
+    fun `network errors are tried three times at most, and a post that did arrive is never sent again`(): Unit = withKit {
+        product("a")
+        val ids = groups(accountsCount = 1, groups = 2)
+        approveAll()
+        goLive(ids)
+        val first = firstLivePost()
+        // The first try reaches the chat although TDLib reports an error: the check before the retry finds it.
+        chat.next += ChatSendResult.Failed(500, "Internal Server Error")
+        chat.deliverDespiteError = 1
+        runUntil(first.slot.plus(Duration.ofMinutes(2)))
+        assertEquals(PostState.SENT, posts.byId(first.id)?.state)
+        assertEquals(1, chat.delivered.size)
+        assertEquals(1, chat.attempts)
+        val second = nextIn(otherThan = first)
+        repeat(3) { chat.next += ChatSendResult.Failed(500, "Internal Server Error") }
+        runUntil(second.slot.plus(Duration.ofMinutes(2)))
+        assertEquals(HoldReason.SEND_FAILED.name, posts.byId(second.id)?.reason)
+        assertEquals(4, chat.attempts, "three tries for the second post, never a fourth")
+    }
+
+    @Test
+    fun `a crash mid-send is checked in the chat, found is sent, not found is held, nothing is sent twice`(): Unit = withKit {
+        product("a")
+        val ids = groups(accountsCount = 1, groups = 2)
+        approveAll()
+        goLive(ids)
+        val first = firstLivePost()
+        chat.next += ChatSendResult.NoAnswer
+        chat.deliverOnNoAnswer = true
+        runUntil(first.slot.plus(Duration.ofMinutes(1)))
+        assertEquals(PostState.UNKNOWN, posts.byId(first.id)?.state)
+        // The app is restarted.
+        scheduler = newScheduler()
+        runUntil(first.slot.plus(Duration.ofMinutes(3)))
+        assertEquals(PostState.SENT, posts.byId(first.id)?.state)
+        val second = nextIn(otherThan = first)
+        chat.next += ChatSendResult.NoAnswer
+        chat.deliverOnNoAnswer = false
+        runUntil(second.slot.plus(Duration.ofMinutes(3)))
+        assertEquals(PostState.HELD, posts.byId(second.id)?.state)
+        assertEquals(HoldReason.NOT_CONFIRMED.name, posts.byId(second.id)?.reason)
+        assertEquals(1, chat.delivered.size)
+        assertEquals(2, chat.attempts, "each post was tried once")
+    }
+
+    @Test
+    fun `typing shows before a send and is taken away when the send does not go`(): Unit = withKit {
+        product("a")
+        val ids = groups(accountsCount = 1, groups = 2)
+        ids.forEach { destinations.saveOwnRules(it, RuleSet(linksAllowed = true, typingStatus = true), "owner") }
+        approveAll()
+        goLive(ids)
+        val first = firstLivePost()
+        runUntil(first.slot.plus(Duration.ofMinutes(2)))
+        assertEquals(listOf(true), chat.typing.map { it.second })
+        val second = nextIn(otherThan = first)
+        chat.next += ChatSendResult.Failed(400, "MESSAGE_TOO_LONG")
+        runUntil(second.slot.plus(Duration.ofMinutes(2)))
+        assertEquals(listOf(true, true, false), chat.typing.map { it.second })
+    }
+
+    @Test
+    fun `a full live day with a crash mid-send sends every post at most once`(): Unit = withKit {
+        repeat(2) { product("p$it") }
+        val ids = groups(accountsCount = 2, groups = 6)
+        approveAll()
+        goLive(ids)
+        runUntil(Instant.parse("2026-12-21T13:00:00Z"))
+        chat.next += ChatSendResult.NoAnswer
+        chat.deliverOnNoAnswer = true
+        runUntil(Instant.parse("2026-12-21T13:30:00Z"))
+        scheduler = newScheduler() // the crash
+        runUntil(Instant.parse("2026-12-22T00:00:00Z"))
+        assertEquals(chat.delivered.size, chat.delivered.toSet().size, "no post twice in one chat")
+        val sentLive = sent().filter { !it.dryRun }
+        assertEquals(sentLive.size, chat.delivered.size)
+        assertEquals(sentLive.size, sentLive.map { it.sendKey }.toSet().size)
+    }
+}
+
+/** A Telegram chat for tests: records every real delivery and lets a test script the send results. */
+class FakeChat : ChatPosting {
+    val delivered = mutableListOf<Pair<Long, String>>()
+    val typing = mutableListOf<Pair<Long, Boolean>>()
+    val next = ArrayDeque<ChatSendResult>()
+    var attempts = 0
+    var deliverOnNoAnswer = false
+
+    /** The next this-many failed sends still reach the chat (Telegram got it, the answer was lost). */
+    var deliverDespiteError = 0
+    var facts = ChatFacts(isMember = true, canSend = true, slowModeUntil = null)
+
+    override suspend fun facts(chatId: Long, now: Instant): ChatFacts = facts
+
+    override suspend fun typing(chatId: Long, on: Boolean) {
+        typing += chatId to on
+    }
+
+    override suspend fun send(chatId: Long, text: String, image: java.nio.file.Path?): ChatSendResult {
+        attempts++
+        val r = next.removeFirstOrNull() ?: ChatSendResult.Sent
+        val arrives = when (r) {
+            ChatSendResult.Sent -> true
+            ChatSendResult.NoAnswer -> deliverOnNoAnswer
+            is ChatSendResult.Failed -> (deliverDespiteError > 0).also { if (it) deliverDespiteError-- }
+        }
+        if (arrives) delivered += chatId to text
+        return r
+    }
+
+    override suspend fun findSent(chatId: Long, text: String, since: Instant): Boolean = delivered.contains(chatId to text)
 }

@@ -92,6 +92,12 @@ BEGIN
     SELECT RAISE(ABORT, 'schedule events are append-only');
 END;
 
+
+CREATE TABLE destination_wait (
+    community_id INTEGER NOT NULL PRIMARY KEY REFERENCES community(id),
+    until_ms INTEGER NOT NULL
+);
+
 insertPost:
 INSERT INTO post (ready_post_id, destination_id, account_id, product_id, language, slot_at_ms, slot_date, send_key, state, state_at_ms, dry_run, created_at_ms)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PLANNED', ?, ?, ?);
@@ -140,3 +146,15 @@ SELECT * FROM schedule_event WHERE post_id = ? ORDER BY id;
 
 allEvents:
 SELECT * FROM schedule_event ORDER BY id;
+
+destinationWait:
+SELECT until_ms FROM destination_wait WHERE community_id = ?;
+
+setDestinationWait:
+INSERT OR REPLACE INTO destination_wait (community_id, until_ms) VALUES (?, ?);
+
+accountWait:
+SELECT until_ms FROM telegram_wait WHERE account_id = ?;
+
+setAccountWait:
+INSERT OR REPLACE INTO telegram_wait (account_id, until_ms) VALUES (?, ?);

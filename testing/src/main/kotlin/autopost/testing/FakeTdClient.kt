@@ -46,6 +46,11 @@ class FakeTdClient(var handler: (JsonObject) -> TdResponse = { ok() }) : TdClien
         )
     }
 
+    /** Pushes any update, as TDLib would (for example a send result). */
+    fun push(update: JsonObject) {
+        channel.trySend(update)
+    }
+
     override fun close() {
         closed = true
         channel.close()

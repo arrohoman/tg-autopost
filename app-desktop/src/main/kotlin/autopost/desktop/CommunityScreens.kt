@@ -174,7 +174,18 @@ private fun OverviewTab(d: DestinationView, communities: CommunityService) {
     var message by remember(d.id) { mutableStateOf<String?>(null) }
     var zone by remember(d.id) { mutableStateOf(d.timeZone.id) }
     Text(Strings.format("destination.stage", Strings["stage.${d.stage.name}"]), style = MaterialTheme.typography.titleSmall)
-    Text(Strings["destination.dryRun"], style = MaterialTheme.typography.bodySmall)
+    Text(if (d.dryRun) Strings["destination.dryRun"] else Strings["destination.live"], style = MaterialTheme.typography.bodySmall)
+    if (communities.maySwitchLive()) {
+        OutlinedButton(onClick = {
+            message = when (communities.setLive(d.id, live = d.dryRun)) {
+                LiveSwitch.Done -> null
+                LiveSwitch.NotFound -> Strings["queue.error.notFound"]
+                LiveSwitch.OwnerOnly -> Strings["refusal.OWNER_ONLY"]
+                LiveSwitch.BuildIsDryRun -> Strings["destination.live.buildDryRun"]
+                LiveSwitch.NeedsPermission -> Strings["destination.live.needsPermission"]
+            }
+        }) { Text(if (d.dryRun) Strings["destination.goLive"] else Strings["destination.backToDryRun"]) }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         CommunityStages.allowed.getValue(d.stage).forEach { next ->
             OutlinedButton(onClick = {

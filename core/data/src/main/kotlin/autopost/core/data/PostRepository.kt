@@ -73,6 +73,7 @@ data class ScheduleEvent(
  * post for the same ready post, destination and day. What was sent is never changed (a trigger), and the send log and
  * the schedule events are append-only.
  */
+@Suppress("TooManyFunctions") // One function per post change, plus the send log, the waits and the schedule events.
 class PostRepository(private val db: AutopostDatabase, private val clock: Clock, private val audit: AuditLog) {
     private val q get() = db.postQueries
 
@@ -115,6 +116,32 @@ class PostRepository(private val db: AutopostDatabase, private val clock: Clock,
     /** When the account last sent (or began to send) a post, or null: the gap between its posts holds at send time too. */
     fun lastSendAt(accountId: Long): Instant? = DbLock.run {
         q.lastSendAt(accountId).executeAsOneOrNull()?.MAX?.let(Instant::ofEpochMilli)
+    }
+
+    /** Telegram asked this account to wait (a flood wait): nothing it sends goes before [until]. Only ever made longer. */
+    fun waitAccount(accountId: Long, until: Instant, actor: String): Unit = DbLock.run {
+        db.transaction {
+            val current = q.accountWait(accountId).executeAsOneOrNull()
+            if (current == null || until.toEpochMilli() > current) q.setAccountWait(accountId, until.toEpochMilli())
+            audit.append(actor, "account.flood_wait", "account:$accountId", "until $until")
+        }
+    }
+
+    fun accountWaitUntil(accountId: Long): Instant? = DbLock.run {
+        q.accountWait(accountId).executeAsOneOrNull()?.let(Instant::ofEpochMilli)
+    }
+
+    /** Slow mode in a group: nothing goes there before [until]. Only ever made longer. */
+    fun waitDestination(destinationId: Long, until: Instant, actor: String): Unit = DbLock.run {
+        db.transaction {
+            val current = q.destinationWait(destinationId).executeAsOneOrNull()
+            if (current == null || until.toEpochMilli() > current) q.setDestinationWait(destinationId, until.toEpochMilli())
+            audit.append(actor, "destination.slow_mode_wait", "community:$destinationId", "until $until")
+        }
+    }
+
+    fun destinationWaitUntil(destinationId: Long): Instant? = DbLock.run {
+        q.destinationWait(destinationId).executeAsOneOrNull()?.let(Instant::ofEpochMilli)
     }
 
     fun logSend(entry: SendLogEntry): Unit = DbLock.run {

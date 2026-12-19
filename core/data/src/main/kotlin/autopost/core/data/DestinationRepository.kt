@@ -238,6 +238,19 @@ class DestinationRepository(private val db: AutopostDatabase, private val clock:
         toSave
     }
 
+    /**
+     * Switches a destination live or back to dry run (guardrail 12). Who may do it (the owner) and whether this build may
+     * send for real are checked by the caller; here the change and its audit row are one transaction.
+     */
+    fun setLive(id: Long, live: Boolean, actor: String): Boolean = DbLock.run {
+        db.transactionWithResult {
+            if (db.communityQueries.selectById(id).executeAsOneOrNull() == null) return@transactionWithResult false
+            db.communityQueries.setDryRun(if (live) 0 else 1, now(), id)
+            audit.append(actor, if (live) "destination.live" else "destination.dry_run", "community:$id")
+            true
+        }
+    }
+
     fun setTimeZone(id: Long, zone: ZoneId, actor: String): Unit = DbLock.run {
         db.transaction {
             db.communityQueries.setTimeZone(zone.id, now(), id)

@@ -2,10 +2,13 @@ package autopost.desktop
 
 import autopost.core.logging.LogChannel
 import autopost.scheduler.DryRunSender
+import autopost.scheduler.RoutingSender
 import autopost.scheduler.Scheduler
 import autopost.scheduler.SchedulerPlaces
 import autopost.scheduler.SchedulerSetup
 import autopost.scheduler.SchedulerStores
+import autopost.scheduler.TelegramSender
+import autopost.telegram.TelegramPosting
 import com.sun.jna.platform.win32.Kernel32
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -16,11 +19,12 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 
 /**
- * Runs the scheduler once a minute while the app is open (PLAN.md Sprint 10). Sprint 10 sends nothing: every post goes
- * to the [DryRunSender], which writes what it would have sent to the send log. Images are not drawn in the app yet (the
- * Python helper ships with the installer, Sprint 14), so a post with a template is held with "no image".
+ * Runs the scheduler once a minute while the app is open (PLAN.md Sprints 10 and 11). A post goes live only when its
+ * destination is switched live by the owner and [LiveGate] allows this build and account to send for real; every other
+ * post goes to the [DryRunSender]. Images are not drawn in the app yet (the Python helper ships with the installer,
+ * Sprint 14), so a post with a template is held with "no image".
  */
-class SchedulerRunner(private val services: AppServices, telegram: TelegramService?) {
+class SchedulerRunner(private val services: AppServices, telegram: TelegramService?, gate: LiveGate, alertOwner: (String) -> Unit) {
     private val log = services.logs.logger(LogChannel.APP, "scheduler")
     val scheduler: Scheduler = Scheduler(
         SchedulerStores(
@@ -31,12 +35,24 @@ class SchedulerRunner(private val services: AppServices, telegram: TelegramServi
             SchedulerPlaces(services.destinations, services.health),
             services.images,
         ),
-        DryRunSender(services.posts, services.clock) { log.info(it) },
+        RoutingSender(
+            dryRun = DryRunSender(services.posts, services.clock) { log.info(it) },
+            live = TelegramSender(
+                postingFor = { account -> telegram?.readySession(account)?.let { TelegramChatPosting(TelegramPosting(it)) } },
+                posts = services.posts,
+                clock = services.clock,
+            ),
+        ),
         images = null,
         SchedulerSetup(
             settings = { services.appSettings.read() },
             captionLimit = { telegram?.captionLimit() ?: autopost.core.domain.PreviewRules.TELEGRAM_CAPTION_LIMIT },
             log = { log.info(it) },
+            mayGoLive = { account -> gate.mayGoLive(account) },
+            alert = { text ->
+                log.warn(text)
+                alertOwner(text)
+            },
         ),
         services.clock,
     )

@@ -105,6 +105,13 @@ private fun tdlibSelfCheck(): Boolean {
     return reply.contains("\"${autopost.telegram.TdlibPin.VERSION}\"")
 }
 
+/** A run that ended without closing (a crash, a power cut): the owner is told, and the audit log keeps it. */
+private fun noticeUncleanStop(services: AppServices, marker: RunMarker, bot: BotRunner?) {
+    if (!marker.startAndCheck()) return
+    services.audit.append("app", "app.restarted_after_stop", "app")
+    bot?.alertOwner(Strings["app.restartedAfterStop"])
+}
+
 /** This copy holds the single-instance lock: start the services, show the window, and shut everything down after. */
 private fun runPrimary(profile: BuildProfile, dryRunForced: Boolean, paths: AppPaths, activations: MutableSharedFlow<Unit>) {
     val startup = startUp(paths, Clock.systemUTC(), platformProtector())
@@ -113,19 +120,23 @@ private fun runPrimary(profile: BuildProfile, dryRunForced: Boolean, paths: AppP
     val telegram = services?.let { TelegramService(profile, paths.telegram, it, appVersion()).also { t -> t.resumeSignedInAccounts() } }
     val current = CurrentPerson()
     val communities = if (services != null && telegram != null) {
-        CommunityService(services, telegram) { current.value }.also { it.watchReviewDates() }
+        CommunityService(services, telegram, { current.value }, { LiveGate(profile, telegram).mayGoLive() }).also { it.watchReviewDates() }
     } else {
         null
     }
     val approvals = services?.let { Approvals(it, telegram, paths.images) }
     val bot = if (services != null && approvals != null) BotRunner(services, approvals, profile).also { it.restart() } else null
-    val schedule = services?.let { SchedulerRunner(it, telegram).also { r -> r.start() } }
+    val gate = LiveGate(profile, telegram)
+    val schedule = services?.let { SchedulerRunner(it, telegram, gate) { text -> bot?.alertOwner(text) }.also { r -> r.start() } }
+    val marker = RunMarker(paths.base.resolve("running.marker"))
+    services?.let { noticeUncleanStop(it, marker, bot) }
     try {
-        val parts = AppParts(telegram, communities, approvals, current, bot, schedule)
+        val parts = AppParts(telegram, communities, approvals, current, Runners(bot, schedule, gate))
         runApp(AppLaunch(profile, dryRunForced, startup, paths, parts), activations.asSharedFlow()) {
             activations.tryEmit(Unit)
         }
     } finally {
+        marker.cleanExit()
         telegram?.close()
         services?.close()
     }
@@ -152,8 +163,9 @@ private class AppLaunch(
     val communities: CommunityService? get() = parts.communities
     val approvals: Approvals? get() = parts.approvals
     val current: CurrentPerson get() = parts.current
-    val bot: BotRunner? get() = parts.bot
-    val schedule: SchedulerRunner? get() = parts.schedule
+    val bot: BotRunner? get() = parts.runners.bot
+    val schedule: SchedulerRunner? get() = parts.runners.schedule
+    val gate: LiveGate get() = parts.runners.gate
 }
 
 /** The services built once the database is open. */
@@ -162,9 +174,11 @@ private class AppParts(
     val communities: CommunityService?,
     val approvals: Approvals?,
     val current: CurrentPerson,
-    val bot: BotRunner?,
-    val schedule: SchedulerRunner?,
+    val runners: Runners,
 )
+
+/** What runs in the background: the approval bot, the scheduler, and the live gate they share. */
+private class Runners(val bot: BotRunner?, val schedule: SchedulerRunner?, val gate: LiveGate)
 
 /** The home tabs, each shown only to someone whose role allows its [action]. */
 private enum class HomeTab(val action: Action) {

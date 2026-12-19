@@ -99,7 +99,7 @@ class CommunityServiceTest {
         services = (startUp(AppPaths(dir), clock, TestProtector()) as StartupResult.Ready).services
         telegram = TelegramService(BuildProfile.DEV, AppPaths(dir).telegram, services, "0.0.1", { Outcome.Ok(engine) })
         telegram.apiKeys.save("12345", "0123456789abcdef0123456789abcdef")
-        val communities = CommunityService(services, telegram) { person }
+        val communities = CommunityService(services, telegram, { person })
         val account = signedInAccount()
         engine.groups = mapOf(-1001L to ("Gamers" to "gamers"))
         communities.refresh(account)
@@ -164,4 +164,41 @@ class CommunityServiceTest {
         communities.watchReviewDates()
         withTimeout(10_000) { communities.destinations.first { list -> list.single().pause?.reason == DestinationPauseReason.REVIEW_DUE } }
     }
+
+    @Test
+    fun `only the owner switches a destination live, only with a valid permission, and only in a build allowed to send`(): Unit =
+        runBlocking {
+            var person = Person("member:1", "Mo", Role.MODERATOR)
+            var buildMayGoLive = false
+            services = (startUp(AppPaths(dir), clock, TestProtector()) as StartupResult.Ready).services
+            telegram = TelegramService(BuildProfile.DEV, AppPaths(dir).telegram, services, "0.0.1", { Outcome.Ok(engine) })
+            telegram.apiKeys.save("12345", "0123456789abcdef0123456789abcdef")
+            val communities = CommunityService(services, telegram, { person }, { buildMayGoLive })
+            val account = signedInAccount()
+            engine.groups = mapOf(-1001L to ("Gamers" to "gamers"))
+            communities.refresh(account)
+            val id = communities.destinations.value.single().id
+            assertFalse(communities.maySwitchLive())
+            assertEquals(LiveSwitch.OwnerOnly, communities.setLive(id, live = true))
+            person = Person.owner()
+            assertEquals(LiveSwitch.BuildIsDryRun, communities.setLive(id, live = true))
+            buildMayGoLive = true
+            assertEquals(LiveSwitch.NeedsPermission, communities.setLive(id, live = true), "no permission record yet")
+            val record = PermissionRecord(
+                PermissionStatus.ALLOWED,
+                "@admin",
+                clock.instant().minusSeconds(60),
+                "message",
+                "gift cards",
+                clock.instant().plus(Duration.ofDays(30)),
+                RuleSet(maxPostsPerWeek = 2),
+            )
+            assertIs<Outcome.Ok<*>>(communities.recordPermission(id, record))
+            assertEquals(LiveSwitch.Done, communities.setLive(id, live = true))
+            assertFalse(communities.destinations.value.single().dryRun)
+            assertTrue(services.audit.recent(5).any { it.action == "destination.live" && it.actor == "owner" })
+            buildMayGoLive = false
+            assertEquals(LiveSwitch.Done, communities.setLive(id, live = false), "back to dry run is always allowed")
+            assertTrue(communities.destinations.value.single().dryRun)
+        }
 }

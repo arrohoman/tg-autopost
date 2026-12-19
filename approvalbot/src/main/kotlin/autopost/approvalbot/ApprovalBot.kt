@@ -493,6 +493,12 @@ class ApprovalBot(
         return delivered
     }
 
+    /** Tells the owner, if paired, about something that needs them now (a limited account, a held send). */
+    suspend fun alertOwner(text: String): Boolean {
+        val owner = bot.byPerson(Person.OWNER_ID) ?: return false
+        return api.sendText(owner.chatId, text) is Outcome.Ok
+    }
+
     suspend fun sendDailySummaryIfDue() {
         val owner = bot.byPerson(Person.OWNER_ID) ?: return
         val zone = stores.settings.get(ZONE_SETTING)?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ZoneOffset.UTC

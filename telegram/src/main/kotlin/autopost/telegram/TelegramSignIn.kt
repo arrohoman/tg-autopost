@@ -65,6 +65,18 @@ class TelegramSignIn(
 
     /** Telegram's caption limit for this account, as TDLib reports it (`message_caption_length_max`). */
     val captionLimit: StateFlow<Int?> = _captionLimit.asStateFlow()
+
+    /** Whether this account runs on Telegram's test environment (dev and CI builds always do). */
+    val onTestDc: Boolean get() = config.useTestDc
+
+    /**
+     * Send results (updateMessageSendSucceeded and updateMessageSendFailed), passed on from the one collector of this
+     * client's updates. Recent ones are replayed, so a sender that subscribes just after its send still sees the result.
+     */
+    internal val sendUpdates = kotlinx.coroutines.flow.MutableSharedFlow<kotlinx.serialization.json.JsonObject>(
+        replay = SEND_UPDATES_KEPT,
+        extraBufferCapacity = SEND_UPDATES_KEPT,
+    )
     private var collector: Job? = null
 
     fun start() {
@@ -75,6 +87,7 @@ class TelegramSignIn(
                     update["authorization_state"]?.jsonObject?.let { onAuthorizationState(it) }
                 }
                 TdOptions.captionLimit(update)?.let { _captionLimit.value = it }
+                if (update.type == "updateMessageSendSucceeded" || update.type == "updateMessageSendFailed") sendUpdates.tryEmit(update)
             }
         }
         // TDLib starts a client on its first request; the reply is not needed.
@@ -227,6 +240,7 @@ class TelegramSignIn(
 
     private companion object {
         const val CLOSE_TIMEOUT_MS = 10_000L
+        const val SEND_UPDATES_KEPT = 64
     }
 }
 

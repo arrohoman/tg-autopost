@@ -38,6 +38,7 @@ object PostStates {
         allow(PostState.SENDING, PostState.SENT, because = "the sender confirmed it")
         allow(PostState.SENDING, PostState.FAILED, because = "the sender reported an error")
         allow(PostState.SENDING, PostState.UNKNOWN, because = "no answer came (a crash or a time-out)")
+        allow(PostState.SENDING, PostState.QUEUED, because = "Telegram asked for a wait and refused the send: nothing was sent")
         allow(PostState.UNKNOWN, PostState.SENT, because = "the check found it in the chat")
         allow(PostState.UNKNOWN, PostState.HELD, because = "the check did not find it; a person decides")
         allow(PostState.FAILED, PostState.HELD, because = "an error holds the post for a person; nothing retries blindly")
@@ -127,6 +128,10 @@ enum class HoldReason {
     DESTINATION_PAUSED,
     ACCOUNT_PAUSED,
     SEND_FAILED,
+    MEDIA_FORBIDDEN,
+    ACCOUNT_LIMITED,
+    GROUP_FORBIDDEN,
+    NOT_CONNECTED,
     NOT_CONFIRMED,
     PERSON,
 }

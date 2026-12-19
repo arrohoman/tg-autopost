@@ -46,8 +46,8 @@ class MigrationTest {
         db.use {
             val report = checkNotNull(it.migration)
             assertEquals(1L, report.from)
-            assertEquals(12L, report.to)
-            assertEquals(12L, EncryptedDatabase.userVersion(it.driver))
+            assertEquals(13L, report.to)
+            assertEquals(13L, EncryptedDatabase.userVersion(it.driver))
             assertEquals(listOf("v1.row"), AuditLog(it.database, clock).recent().map { e -> e.action })
             assertEquals("5", it.database.settingsQueries.get("join.daily_limit").executeAsOne())
             assertFalse(PinLock(it.database, clock, AuditLog(it.database, clock), iterations = 1_000).isPinSet())
@@ -86,7 +86,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(2L, report.from)
-            assertEquals(12L, report.to)
+            assertEquals(13L, report.to)
             assertEquals("autopost-v2-20261218T100000Z.db", report.backup.fileName.toString())
             assertEquals(listOf("Old account"), db.database.accountQueries.selectActive().executeAsList().map { it.label })
             assertEquals(
@@ -118,7 +118,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(4L, report.from)
-            assertEquals(12L, report.to)
+            assertEquals(13L, report.to)
             assertEquals("autopost-v4-20261218T100000Z.db", report.backup.fileName.toString())
             assertEquals(listOf("Old account"), db.database.accountQueries.selectActive().executeAsList().map { it.label })
             assertEquals(emptyList(), db.database.productQueries.allSources().executeAsList())
@@ -143,7 +143,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(5L, report.from)
-            assertEquals(12L, report.to)
+            assertEquals(13L, report.to)
             assertEquals("autopost-v5-20261218T100000Z.db", report.backup.fileName.toString())
             assertEquals(1, db.database.productQueries.allSources().executeAsList().size)
             assertEquals(null, db.database.imageQueries.latestTemplate("any").executeAsOneOrNull())
@@ -162,7 +162,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(7L, report.from)
-            assertEquals(12L, report.to)
+            assertEquals(13L, report.to)
             val member = db.database.teamMemberQueries.all().executeAsList().single()
             assertEquals("Rina", member.display_name)
             assertEquals(null, member.pin_hash, "nobody gets a PIN they did not type")
@@ -183,7 +183,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(8L, report.from)
-            assertEquals(12L, report.to)
+            assertEquals(13L, report.to)
             assertEquals("Rina", db.database.teamMemberQueries.all().executeAsList().single().display_name)
             assertEquals(emptyList(), db.database.botQueries.allPairings().executeAsList())
         }
@@ -270,6 +270,8 @@ class MigrationTest {
         makeOld(migratedFromV10, key, version = 10)
         val migratedFromV11 = files(dir.resolve("m11"))
         makeOld(migratedFromV11, key, version = 11)
+        val migratedFromV12 = files(dir.resolve("m12"))
+        makeOld(migratedFromV12, key, version = 12)
         val fresh = files(dir.resolve("f"))
 
         fun schemaOf(f: DatabaseFiles): List<String> = openOk(f, key, clock).use { db ->
@@ -295,5 +297,6 @@ class MigrationTest {
         assertEquals(expected, schemaOf(migratedFromV9))
         assertEquals(expected, schemaOf(migratedFromV10))
         assertEquals(expected, schemaOf(migratedFromV11))
+        assertEquals(expected, schemaOf(migratedFromV12))
     }
 }
