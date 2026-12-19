@@ -88,6 +88,16 @@ class TelegramSignIn(
     )
     internal val watchedChats: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
+    /**
+     * Incoming messages the inbox asked for (Sprint 13): [inboxWants] decides from the chat and the message it replies to,
+     * so only private chats and replies to our own posts are ever passed on (guardrail 10). Null means none.
+     */
+    @Volatile
+    var inboxWants: ((chatId: Long, replyToMessageId: Long?) -> Boolean)? = null
+    internal val inboxUpdates = kotlinx.coroutines.flow.MutableSharedFlow<kotlinx.serialization.json.JsonObject>(
+        extraBufferCapacity = SEND_UPDATES_KEPT,
+    )
+
     fun start() {
         if (collector != null) return
         collector = scope.launch {
@@ -98,6 +108,7 @@ class TelegramSignIn(
                 TdOptions.captionLimit(update)?.let { _captionLimit.value = it }
                 if (update.type == "updateMessageSendSucceeded" || update.type == "updateMessageSendFailed") sendUpdates.tryEmit(update)
                 if (update.type in BOT_UPDATE_TYPES && BotUpdates.chatOf(update) in watchedChats) botUpdates.tryEmit(update)
+                if (update.type == "updateNewMessage") inboxWants?.let { wants -> InboxUpdates.offer(update, wants, inboxUpdates) }
             }
         }
         // TDLib starts a client on its first request; the reply is not needed.

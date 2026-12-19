@@ -109,6 +109,7 @@ private fun runPrimary(profile: BuildProfile, dryRunForced: Boolean, paths: AppP
     val bot = if (services != null && approvals != null) BotRunner(services, approvals, profile).also { it.restart() } else null
     val gate = LiveGate(profile, telegram)
     val schedule = services?.let { SchedulerRunner(it, telegram, gate) { text -> bot?.alertOwner(text) }.also { r -> r.start() } }
+    startResults(services, telegram)
     val marker = RunMarker(paths.base.resolve("running.marker"))
     services?.let { noticeUncleanStop(it, marker, bot) }
     try {
@@ -121,6 +122,11 @@ private fun runPrimary(profile: BuildProfile, dryRunForced: Boolean, paths: AppP
         telegram?.close()
         services?.close()
     }
+}
+
+/** Results of live posts and the inbox (Sprint 13): reads only, paced, never sends. */
+private fun startResults(services: AppServices?, telegram: TelegramService?) {
+    if (services != null && telegram != null) ResultsRunner(services, telegram).start()
 }
 
 private fun installCrashLogging(services: AppServices) {

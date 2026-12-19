@@ -20,7 +20,7 @@ class TelegramChatPosting(private val posting: TelegramPosting) : ChatPosting {
     override suspend fun typing(chatId: Long, on: Boolean) = posting.typing(chatId, on)
 
     override suspend fun send(chatId: Long, text: String, image: Path?): ChatSendResult = when (val r = posting.send(chatId, text, image)) {
-        is PostingResult.Sent -> ChatSendResult.Sent
+        is PostingResult.Sent -> ChatSendResult.Sent(r.messageId.takeIf { it != 0L })
         is PostingResult.Failed -> ChatSendResult.Failed(r.code, r.message)
         PostingResult.NoAnswer -> ChatSendResult.NoAnswer
     }

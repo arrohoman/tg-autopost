@@ -18,6 +18,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ListAlt
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.Campaign
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Inventory2
@@ -57,11 +60,14 @@ import kotlinx.coroutines.withContext
 
 /** The pages in the sidebar, each shown only to someone whose role allows its [action]. */
 enum class HomeTab(val action: Action, val icon: ImageVector, val bottom: Boolean = false) {
+    DASHBOARD(Action.VIEW_QUEUE, Icons.Outlined.Dashboard),
     QUEUE(Action.VIEW_QUEUE, Icons.Outlined.Inbox),
     SCHEDULE(Action.VIEW_QUEUE, Icons.Outlined.CalendarMonth),
     COMMUNITIES(Action.MANAGE_DESTINATIONS, Icons.Outlined.Groups),
     FIND(Action.FIND_GROUPS, Icons.Outlined.TravelExplore),
     PRODUCTS(Action.VIEW_QUEUE, Icons.Outlined.Inventory2),
+    INBOX(Action.HANDLE_INBOX, Icons.Outlined.Forum),
+    CAMPAIGNS(Action.VIEW_QUEUE, Icons.Outlined.Campaign),
     ACCOUNTS(Action.MANAGE_ACCOUNTS, Icons.AutoMirrored.Outlined.Send),
     AUDIT(Action.VIEW_AUDIT, Icons.AutoMirrored.Outlined.ListAlt),
     SETTINGS(Action.EDIT_SETTINGS, Icons.Outlined.Settings, bottom = true),
@@ -136,6 +142,7 @@ private fun PageFor(tab: HomeTab?, launch: AppLaunch, services: AppServices, per
     val telegram = launch.telegram
     val communities = launch.communities
     when (tab) {
+        HomeTab.DASHBOARD -> DashboardSection(services, person)
         HomeTab.QUEUE -> launch.approvals?.let { QueueSection(it, services, person) }
         HomeTab.SCHEDULE -> launch.schedule?.let { ScheduleSection(it, services, person) }
         HomeTab.COMMUNITIES -> if (telegram != null && communities != null) {
@@ -144,6 +151,8 @@ private fun PageFor(tab: HomeTab?, launch: AppLaunch, services: AppServices, per
         }
         HomeTab.FIND -> telegram?.let { FindGroupsSection(services, it, person) }
         HomeTab.PRODUCTS -> ProductsSection(services, person)
+        HomeTab.INBOX -> telegram?.let { InboxSection(services, it, person, launch.gate) }
+        HomeTab.CAMPAIGNS -> CampaignsSection(services, person)
         HomeTab.ACCOUNTS -> telegram?.let { AccountsSection(it) }
         HomeTab.AUDIT -> AuditSection(services, person)
         HomeTab.SETTINGS -> SettingsSection(services, person, pinSet, launch.bot, onChanged)

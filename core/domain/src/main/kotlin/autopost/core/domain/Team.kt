@@ -24,6 +24,9 @@ enum class Action(val ownerOnly: Boolean = false) {
 
     /** Find groups, join them one press at a time, and write to their admins (Sprint 12). Owner only by default. */
     FIND_GROUPS,
+
+    /** Read and answer the inbox (inquiries assigned to them), close inquiries, keep contacts (Sprint 13). */
+    HANDLE_INBOX,
     EDIT_SETTINGS(ownerOnly = true),
     MANAGE_TEAM(ownerOnly = true),
     AUTO_APPROVE(ownerOnly = true),
@@ -117,6 +120,7 @@ object TeamPermissions {
             Action.VIEW_AUDIT,
             Action.EXPORT_AUDIT,
             Action.SCHEDULE,
+            Action.HANDLE_INBOX,
         ),
         Role.STAFF to setOf(Action.VIEW_QUEUE, Action.REQUEST_REDRAFT),
     )

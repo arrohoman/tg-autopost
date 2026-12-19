@@ -70,7 +70,7 @@ class TelegramPosting(private val session: TelegramSignIn, private val sendTimeo
     }
 
     /** Sends once and waits for TDLib's send result. Never retries by itself. */
-    suspend fun send(chatId: Long, text: String, image: Path?): PostingResult {
+    suspend fun send(chatId: Long, text: String, image: Path?, replyTo: Long? = null): PostingResult {
         val content = buildJsonObject {
             if (image == null) {
                 put("@type", "inputMessageText")
@@ -90,6 +90,15 @@ class TelegramPosting(private val session: TelegramSignIn, private val sendTimeo
         val reply = client.send(
             request("sendMessage") {
                 put("chat_id", chatId)
+                replyTo?.let { id ->
+                    put(
+                        "reply_to",
+                        buildJsonObject {
+                            put("@type", "inputMessageReplyToMessage")
+                            put("message_id", id)
+                        },
+                    )
+                }
                 put("input_message_content", content)
             },
         )

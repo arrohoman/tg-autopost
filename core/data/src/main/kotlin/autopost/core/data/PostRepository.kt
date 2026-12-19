@@ -42,6 +42,9 @@ data class NewPost(
     val dryRun: Boolean,
 )
 
+/** One line of the send log export. */
+data class SendLogLine(val at: Instant, val mode: String, val postId: Long, val destinationId: Long, val accountId: Long, val text: String)
+
 /** What the send log says was sent, or would have been in dry run. */
 data class SendLogEntry(
     val postId: Long,
@@ -76,6 +79,11 @@ data class ScheduleEvent(
 @Suppress("TooManyFunctions") // One function per post change, plus the send log, the waits and the schedule events.
 class PostRepository(private val db: AutopostDatabase, private val clock: Clock, private val audit: AuditLog) {
     private val q get() = db.postQueries
+
+    /** The Telegram message a live post became, so its results can be read later (Sprint 13). */
+    fun rememberMessage(postId: Long, chatId: Long, messageId: Long): Unit = DbLock.run {
+        db.metricsQueries.rememberMessage(postId, chatId, messageId)
+    }
 
     /** Saves new planned posts in one transaction. A post whose send key is already held is left out. */
     fun plan(posts: List<NewPost>, actor: String): List<Post> = DbLock.run {
@@ -150,6 +158,13 @@ class PostRepository(private val db: AutopostDatabase, private val clock: Clock,
 
     fun sendLog(postId: Long): List<SendLogEntry> = DbLock.run {
         q.sendLogFor(postId).executeAsList().map(::logEntry)
+    }
+
+    /** The send log since [since], for the CSV export: when, dry run or live, which post, group and account, and the words. */
+    fun sendLogSince(since: Instant): List<SendLogLine> = DbLock.run {
+        q.sendLogSince(since.toEpochMilli()).executeAsList().map {
+            SendLogLine(Instant.ofEpochMilli(it.at_ms), it.mode, it.post_id, it.destination_id, it.account_id, it.text)
+        }
     }
 
     fun sendLogCount(): Long = DbLock.run { q.sendLogCount().executeAsOne() }

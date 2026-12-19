@@ -11,6 +11,8 @@ import autopost.core.data.DestinationRepository
 import autopost.core.data.EncryptedDatabase
 import autopost.core.data.GroupSearchRepository
 import autopost.core.data.ImageRepository
+import autopost.core.data.InboxRepository
+import autopost.core.data.MetricsRepository
 import autopost.core.data.OpenDatabase
 import autopost.core.data.PinLock
 import autopost.core.data.PostRepository
@@ -69,6 +71,8 @@ class AppServices(
     val bot: BotRepository = BotRepository(db.database, clock, audit)
     val posts: PostRepository = PostRepository(db.database, clock, audit)
     val groupSearch: GroupSearchRepository = GroupSearchRepository(db.database, clock, audit, destinations)
+    val metrics: MetricsRepository = MetricsRepository(db.database, clock, audit, health)
+    val inbox: InboxRepository = InboxRepository(db.database, clock, audit)
 
     /** For work that outlives a screen, such as TDLib sessions. Cancelled on close. */
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + io)

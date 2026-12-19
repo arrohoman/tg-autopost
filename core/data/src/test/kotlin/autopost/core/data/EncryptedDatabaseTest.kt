@@ -25,19 +25,18 @@ class EncryptedDatabaseTest {
         openOk(f, newKey(), clock).use { db ->
             assertNull(db.migration)
             assertEquals(EncryptedDatabase.schemaVersion, EncryptedDatabase.userVersion(db.driver))
-            assertEquals(14L, EncryptedDatabase.schemaVersion)
+            assertEquals(15L, EncryptedDatabase.schemaVersion)
             val tables = db.driver.queryStrings("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             assertEquals(
                 listOf(
-                    "account", "account_health_event", "account_pause", "admin_request", "admin_request_draft", "app_lock", "audit_log",
-                    "bot_pairing", "bot_preview",
-                    "channel_message", "community", "community_language", "community_membership", "community_pause", "community_preset",
-                    "contact", "decision_event", "destination_wait", "found_group", "glossary_term", "image", "join_stop", "join_try",
-                    "permission", "permission_override",
-                    "permission_term",
-                    "post", "post_text", "product", "product_history", "product_pause", "product_source", "ready_post",
-                    "removed_account", "rule", "rule_preset", "schedule_event", "send_log", "settings", "team_member", "telegram_wait",
-                    "template",
+                    "account", "account_health_event", "account_pause", "admin_request", "admin_request_draft", "app_lock",
+                    "audit_log", "bot_pairing", "bot_preview", "campaign", "campaign_product", "channel_message", "community",
+                    "community_language", "community_membership", "community_pause", "community_preset", "contact",
+                    "decision_event", "destination_wait", "found_group", "glossary_term", "image", "inquiry", "inquiry_reply",
+                    "join_stop", "join_try", "member_count", "permission", "permission_override", "permission_term", "post",
+                    "post_metric", "post_text", "product", "product_history", "product_pause", "product_source", "ready_post",
+                    "removed_account", "rule", "rule_preset", "schedule_event", "send_log", "sent_message", "settings",
+                    "team_member", "telegram_wait", "template",
                 ),
                 tables,
             )

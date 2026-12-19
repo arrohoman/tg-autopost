@@ -5,11 +5,31 @@ CREATE TABLE contact (
     telegram_username TEXT,
     notes TEXT NOT NULL DEFAULT '',
     created_at_ms INTEGER NOT NULL,
-    updated_at_ms INTEGER NOT NULL
+    updated_at_ms INTEGER NOT NULL,
+    -- Added in v15 (migrations/14.sqm), so it stays last: upgraded databases have it there too.
+    telegram_user_id INTEGER
 );
 
 insert:
 INSERT INTO contact (name, telegram_username, notes, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?);
+
+insertFromTelegram:
+INSERT INTO contact (name, telegram_username, telegram_user_id, notes, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?);
+
+all:
+SELECT * FROM contact ORDER BY name COLLATE NOCASE;
+
+byId:
+SELECT * FROM contact WHERE id = ?;
+
+byTelegramUser:
+SELECT * FROM contact WHERE telegram_user_id = ?;
+
+setNotes:
+UPDATE contact SET notes = ?, updated_at_ms = ? WHERE id = ?;
+
+lastId:
+SELECT last_insert_rowid();
 
 deleteById:
 DELETE FROM contact WHERE id = ?;

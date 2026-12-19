@@ -1,0 +1,66 @@
+-- Schema v15 (migrations/14.sqm): results of live posts (Sprint 13). The Telegram message a live post became, its
+-- latest numbers, and each group's member count per day.
+CREATE TABLE sent_message (
+    post_id INTEGER NOT NULL PRIMARY KEY REFERENCES post(id),
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    auto_delete INTEGER NOT NULL DEFAULT 0 CHECK (auto_delete IN (0, 1))
+);
+
+CREATE INDEX sent_message_chat ON sent_message(chat_id, message_id);
+
+CREATE TABLE post_metric (
+    post_id INTEGER NOT NULL PRIMARY KEY REFERENCES post(id),
+    views INTEGER,
+    reactions INTEGER NOT NULL,
+    replies INTEGER NOT NULL,
+    deleted_at_ms INTEGER,
+    checked_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE member_count (
+    community_id INTEGER NOT NULL REFERENCES community(id),
+    day TEXT NOT NULL,
+    members INTEGER NOT NULL,
+    PRIMARY KEY (community_id, day)
+);
+
+rememberMessage:
+INSERT OR IGNORE INTO sent_message (post_id, chat_id, message_id) VALUES (?, ?, ?);
+
+setAutoDelete:
+UPDATE sent_message SET auto_delete = 1 WHERE post_id = ?;
+
+sentSince:
+SELECT sent_message.post_id, post.account_id, post.destination_id, sent_message.chat_id, sent_message.message_id,
+       post.sent_at_ms, sent_message.auto_delete
+FROM sent_message JOIN post ON post.id = sent_message.post_id
+WHERE post.sent_at_ms >= ?
+ORDER BY post.account_id, sent_message.chat_id, sent_message.message_id;
+
+isOurMessage:
+SELECT post_id FROM sent_message WHERE chat_id = ? AND message_id = ?;
+
+metricFor:
+SELECT * FROM post_metric WHERE post_id = ?;
+
+saveMetric:
+INSERT OR REPLACE INTO post_metric (post_id, views, reactions, replies, deleted_at_ms, checked_at_ms) VALUES (?, ?, ?, ?, ?, ?);
+
+deletedPostIds:
+SELECT post_id FROM post_metric WHERE deleted_at_ms IS NOT NULL;
+
+metricsSince:
+SELECT post.id, post.destination_id, post.account_id, post.product_id, post.sent_at_ms,
+       post_metric.views, post_metric.reactions, post_metric.replies, post_metric.deleted_at_ms
+FROM post LEFT JOIN post_metric ON post_metric.post_id = post.id
+WHERE post.dry_run = 0 AND post.state IN ('SENT', 'CLOSED') AND post.sent_at_ms >= ?;
+
+saveMemberCount:
+INSERT OR REPLACE INTO member_count (community_id, day, members) VALUES (?, ?, ?);
+
+memberCounts:
+SELECT day, members FROM member_count WHERE community_id = ? ORDER BY day DESC LIMIT ?;
+
+autoDeleteFor:
+SELECT auto_delete FROM sent_message WHERE post_id = ?;

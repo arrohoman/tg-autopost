@@ -15,7 +15,8 @@ import java.util.Random
 
 /** How a send through one account's Telegram session ended. */
 sealed interface ChatSendResult {
-    data object Sent : ChatSendResult
+    /** Sent; [messageId] is the Telegram message it became, when TDLib said (results are read with it, Sprint 13). */
+    data class Sent(val messageId: Long? = null) : ChatSendResult
 
     data class Failed(val code: Int, val message: String) : ChatSendResult
 
@@ -58,20 +59,24 @@ class TelegramSender(
             chat.typing(destination.chatId, on = true)
             pause(TYPING_MIN_MS + random.nextInt(TYPING_SPREAD_MS))
         }
-        val outcome = sendWithRetries(chat, destination.chatId, text, image, started)
+        val outcome = sendWithRetries(Attempt(chat, destination.chatId, text, started), image) { id ->
+            posts.rememberMessage(post.id, destination.chatId, id)
+        }
         if (outcome != SendOutcome.Sent && typing) chat.typing(destination.chatId, on = false)
         if (outcome == SendOutcome.Sent) posts.logSend(SendLogEntry(post.id, clock.instant(), MODE, text, image?.toString(), sha256(image)))
         return outcome
     }
 
-    private suspend fun sendWithRetries(chat: ChatPosting, chatId: Long, text: String, image: Path?, started: Instant): SendOutcome {
-        val attempt = Attempt(chat, chatId, text, started)
+    private suspend fun sendWithRetries(attempt: Attempt, image: Path?, remember: (messageId: Long) -> Unit): SendOutcome {
         var outcome: SendOutcome? = null
         var tries = 0
         while (outcome == null) {
             tries++
-            outcome = when (val result = chat.send(chatId, text, image)) {
-                ChatSendResult.Sent -> SendOutcome.Sent
+            outcome = when (val result = attempt.chat.send(attempt.chatId, attempt.text, image)) {
+                is ChatSendResult.Sent -> {
+                    result.messageId?.let(remember)
+                    SendOutcome.Sent
+                }
                 ChatSendResult.NoAnswer -> SendOutcome.NoAnswer
                 is ChatSendResult.Failed -> afterError(attempt, result, tries)
             }

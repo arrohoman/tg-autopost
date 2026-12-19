@@ -46,8 +46,8 @@ class MigrationTest {
         db.use {
             val report = checkNotNull(it.migration)
             assertEquals(1L, report.from)
-            assertEquals(14L, report.to)
-            assertEquals(14L, EncryptedDatabase.userVersion(it.driver))
+            assertEquals(15L, report.to)
+            assertEquals(15L, EncryptedDatabase.userVersion(it.driver))
             assertEquals(listOf("v1.row"), AuditLog(it.database, clock).recent().map { e -> e.action })
             assertEquals("5", it.database.settingsQueries.get("join.daily_limit").executeAsOne())
             assertFalse(PinLock(it.database, clock, AuditLog(it.database, clock), iterations = 1_000).isPinSet())
@@ -86,7 +86,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(2L, report.from)
-            assertEquals(14L, report.to)
+            assertEquals(15L, report.to)
             assertEquals("autopost-v2-20261218T100000Z.db", report.backup.fileName.toString())
             assertEquals(listOf("Old account"), db.database.accountQueries.selectActive().executeAsList().map { it.label })
             assertEquals(
@@ -118,7 +118,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(4L, report.from)
-            assertEquals(14L, report.to)
+            assertEquals(15L, report.to)
             assertEquals("autopost-v4-20261218T100000Z.db", report.backup.fileName.toString())
             assertEquals(listOf("Old account"), db.database.accountQueries.selectActive().executeAsList().map { it.label })
             assertEquals(emptyList(), db.database.productQueries.allSources().executeAsList())
@@ -143,7 +143,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(5L, report.from)
-            assertEquals(14L, report.to)
+            assertEquals(15L, report.to)
             assertEquals("autopost-v5-20261218T100000Z.db", report.backup.fileName.toString())
             assertEquals(1, db.database.productQueries.allSources().executeAsList().size)
             assertEquals(null, db.database.imageQueries.latestTemplate("any").executeAsOneOrNull())
@@ -162,7 +162,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(7L, report.from)
-            assertEquals(14L, report.to)
+            assertEquals(15L, report.to)
             val member = db.database.teamMemberQueries.all().executeAsList().single()
             assertEquals("Rina", member.display_name)
             assertEquals(null, member.pin_hash, "nobody gets a PIN they did not type")
@@ -183,9 +183,44 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(8L, report.from)
-            assertEquals(14L, report.to)
+            assertEquals(15L, report.to)
             assertEquals("Rina", db.database.teamMemberQueries.all().executeAsList().single().display_name)
             assertEquals(emptyList(), db.database.botQueries.allPairings().executeAsList())
+        }
+    }
+
+    @Test
+    fun `an upgraded database saves, lists and deletes contacts on request (the new column is read in its place)`() {
+        val f = files(dir)
+        val key = newKey()
+        makeOld(f, key, version = 12)
+        EncryptedDatabase.connect(f.database, key).also {
+            it.execute(
+                null,
+                "INSERT INTO contact (name, telegram_username, notes, created_at_ms, updated_at_ms) VALUES ('Old', NULL, 'n', 1, 1)",
+                0,
+            )
+            it.close()
+        }
+        openOk(f, key, clock).use { db ->
+            val audit = AuditLog(db.database, clock)
+            val inbox = InboxRepository(db.database, clock, audit)
+            assertEquals(listOf("Old"), inbox.contacts().map { it.name })
+            assertEquals("n", inbox.contacts().single().notes)
+            val account = (
+                AccountRepository(db.database, clock, audit).add("A", "owner") {
+                    "telegram/account-$it"
+                } as autopost.core.domain.Outcome.Ok
+                ).value.id
+            inbox.add(
+                NewInquiry(account, 55, 7, 55, "Rafa", "rafa", autopost.core.domain.InquiryKind.DIRECT, null, "How much?", clock.instant()),
+            )
+            val saved = inbox.saveContact(inbox.list(null).single(), "owner")
+            assertEquals(55L, saved.telegramUserId)
+            assertEquals("", saved.notes)
+            inbox.deleteContact(saved.id, "owner")
+            assertTrue(inbox.list(null).isEmpty(), "everything they sent is gone")
+            assertEquals(listOf("Old"), inbox.contacts().map { it.name })
         }
     }
 

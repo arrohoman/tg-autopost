@@ -1,0 +1,107 @@
+-- Schema v15 (migrations/14.sqm): the inbox (Sprint 13). Replies to our posts and private messages from people. They
+-- stay on this PC and are deleted with the contact on request (guardrail 10). Replies are typed by a person.
+CREATE TABLE inquiry (
+    id INTEGER NOT NULL PRIMARY KEY,
+    account_id INTEGER NOT NULL REFERENCES account(id),
+    chat_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    from_user_id INTEGER NOT NULL,
+    from_name TEXT NOT NULL,
+    from_username TEXT,
+    kind TEXT NOT NULL CHECK (kind IN ('REPLY', 'DIRECT')),
+    post_id INTEGER REFERENCES post(id),
+    text TEXT NOT NULL,
+    received_at_ms INTEGER NOT NULL,
+    assigned_to TEXT,
+    outcome TEXT CHECK (outcome IN ('SOLD', 'NO_SALE', 'SPAM')),
+    UNIQUE (account_id, chat_id, message_id)
+);
+
+CREATE INDEX inquiry_by_user ON inquiry(from_user_id);
+
+CREATE TABLE inquiry_reply (
+    id INTEGER NOT NULL PRIMARY KEY,
+    inquiry_id INTEGER NOT NULL REFERENCES inquiry(id),
+    text TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    sent_at_ms INTEGER NOT NULL
+);
+
+CREATE TRIGGER inquiry_reply_no_update BEFORE UPDATE ON inquiry_reply
+BEGIN
+    SELECT RAISE(ABORT, 'a reply is kept as it was sent');
+END;
+
+CREATE TABLE campaign (
+    id INTEGER NOT NULL PRIMARY KEY,
+    name TEXT NOT NULL,
+    starts_on TEXT NOT NULL,
+    ends_on TEXT NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE campaign_product (
+    campaign_id INTEGER NOT NULL REFERENCES campaign(id),
+    product_id INTEGER NOT NULL REFERENCES product(id),
+    PRIMARY KEY (campaign_id, product_id)
+);
+
+addInquiry:
+INSERT OR IGNORE INTO inquiry (account_id, chat_id, message_id, from_user_id, from_name, from_username, kind, post_id, text, received_at_ms)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+inquiries:
+SELECT * FROM inquiry ORDER BY received_at_ms DESC LIMIT ?;
+
+inquiriesFor:
+SELECT * FROM inquiry WHERE assigned_to = ? ORDER BY received_at_ms DESC LIMIT ?;
+
+inquiryById:
+SELECT * FROM inquiry WHERE id = ?;
+
+assign:
+UPDATE inquiry SET assigned_to = ? WHERE id = ?;
+
+setOutcome:
+UPDATE inquiry SET outcome = ? WHERE id = ?;
+
+addReply:
+INSERT INTO inquiry_reply (inquiry_id, text, actor, sent_at_ms) VALUES (?, ?, ?, ?);
+
+repliesFor:
+SELECT * FROM inquiry_reply WHERE inquiry_id = ? ORDER BY sent_at_ms;
+
+deleteRepliesFromUser:
+DELETE FROM inquiry_reply WHERE inquiry_id IN (SELECT id FROM inquiry WHERE from_user_id = ?);
+
+deleteInquiriesFromUser:
+DELETE FROM inquiry WHERE from_user_id = ?;
+
+inquiryCountsSince:
+SELECT post_id, COUNT(*) AS n, SUM(CASE WHEN outcome = 'SOLD' THEN 1 ELSE 0 END) AS sold
+FROM inquiry WHERE received_at_ms >= ? AND post_id IS NOT NULL GROUP BY post_id;
+
+addCampaign:
+INSERT INTO campaign (name, starts_on, ends_on, created_at_ms) VALUES (?, ?, ?, ?);
+
+lastCampaignId:
+SELECT last_insert_rowid();
+
+addCampaignProduct:
+INSERT OR IGNORE INTO campaign_product (campaign_id, product_id) VALUES (?, ?);
+
+campaigns:
+SELECT * FROM campaign ORDER BY starts_on DESC;
+
+campaignProducts:
+SELECT product_id FROM campaign_product WHERE campaign_id = ?;
+
+changes:
+SELECT changes();
+
+inquiryStats:
+SELECT
+    SUM(CASE WHEN outcome IS NULL THEN 1 ELSE 0 END) AS open_count,
+    SUM(CASE WHEN received_at_ms >= ? THEN 1 ELSE 0 END) AS received,
+    SUM(CASE WHEN received_at_ms >= ? AND outcome = 'SOLD' THEN 1 ELSE 0 END) AS sold
+FROM inquiry;

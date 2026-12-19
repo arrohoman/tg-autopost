@@ -138,6 +138,12 @@ SELECT * FROM send_log WHERE post_id = ? ORDER BY id;
 sendLogCount:
 SELECT COUNT(*) FROM send_log;
 
+sendLogSince:
+SELECT send_log.at_ms, send_log.mode, send_log.post_id, post.destination_id, post.account_id, send_log.text
+FROM send_log JOIN post ON post.id = send_log.post_id
+WHERE send_log.at_ms >= ?
+ORDER BY send_log.at_ms;
+
 addEvent:
 INSERT INTO schedule_event (at_ms, actor, kind, post_id, product_id, destination_id, from_ms, to_ms, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 

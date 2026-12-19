@@ -82,6 +82,7 @@ class SchedulerTest {
         val images = ImageRepository(db.database, clock, audit)
         val readyPosts = ReadyPostRepository(db.database, clock, audit, texts)
         val posts = PostRepository(db.database, clock, audit)
+        val metrics = autopost.core.data.MetricsRepository(db.database, clock, audit, health)
         var settings = AppSettings(orderLinks = "https://t.me/shop_bot")
         val postTexts = PostTextService(products, texts, destinations, ::write)
         val queue =
@@ -562,6 +563,108 @@ class SchedulerTest {
         assertTrue(sent.filter { !it.dryRun }.all { it.destinationId in live })
     }
 
+    /** A reader that answers like Telegram would if pushed: a request within 3 seconds of the last one gets a wait. */
+    private open inner class PacedReader(val clockNow: () -> Instant) : ResultsReader {
+        val calls = mutableListOf<Instant>()
+        var floods = 0
+        var deletedIds = emptySet<Long>()
+
+        private fun tooSoon(): Boolean {
+            val now = clockNow()
+            val last = calls.lastOrNull()
+            calls += now
+            return last != null && Duration.between(last, now) < Duration.ofSeconds(3)
+        }
+
+        override suspend fun read(chatId: Long, messageIds: List<Long>): autopost.core.domain.ChatRead {
+            if (tooSoon()) return autopost.core.domain.ChatRead.Wait(60).also { floods++ }
+            return autopost.core.domain.ChatRead.Read(
+                messageIds.associateWith { id ->
+                    if (id in deletedIds) {
+                        autopost.core.domain.MetricRead.Gone
+                    } else {
+                        autopost.core.domain.MetricRead.Seen(autopost.core.domain.MessageFacts(100, 3, 1, false))
+                    }
+                },
+            )
+        }
+
+        override suspend fun members(chatId: Long): MembersRead = if (tooSoon()) {
+            MembersRead.Wait(60).also {
+                floods++
+            }
+        } else {
+            MembersRead.Count(500)
+        }
+    }
+
+    @Test
+    fun `reading results back never makes Telegram ask to wait, and a wait stops that account in full`(): Unit = withKit {
+        repeat(2) { product("p$it") }
+        val ids = groups(accountsCount = 10, groups = 10)
+        approveAll()
+        goLive(ids)
+        runUntil(clock.instant().plus(Duration.ofDays(2)), Duration.ofMinutes(5))
+        val live = posts.between(Instant.EPOCH, Instant.parse("2100-01-01T00:00:00Z")).filter { !it.dryRun && it.sentAt != null }
+        assertTrue(live.size > 100, "posts went live: ${live.size}")
+        val readers = mutableMapOf<Long, PacedReader>()
+        val checker = ResultsChecker(
+            metrics,
+            posts,
+            SchedulerPlaces(destinations, health),
+            { a -> readers.getOrPut(a) { PacedReader { clock.instant() } } },
+            clock,
+            pause = { ms -> clock.advance(Duration.ofMillis(ms)) },
+        )
+        val report = checker.recheck()
+        assertEquals(0, readers.values.sumOf { it.floods }, "no wait was ever asked for")
+        assertTrue(report.accountsStopped.isEmpty())
+        assertTrue(live.all { metrics.metricOf(it.id)?.views == 100 }, "every live post was read")
+        assertTrue(ids.all { metrics.members(it, 1).isNotEmpty() }, "each group's members were read once today")
+
+        // A wait set elsewhere during the read (the scheduler got FLOOD_WAIT): that account's read stops at once.
+        clock.advance(Duration.ofHours(1))
+        val busy = live.first().accountId
+        var afterWait = 0
+        readers[busy] = object : PacedReader({ clock.instant() }) {
+            override suspend fun read(chatId: Long, messageIds: List<Long>): autopost.core.domain.ChatRead {
+                if (posts.accountWaitUntil(busy)?.isAfter(clock.instant()) == true) afterWait++
+                posts.waitAccount(busy, clock.instant().plusSeconds(600), "scheduler")
+                return super.read(chatId, messageIds)
+            }
+        }
+        assertTrue(busy in checker.recheck().accountsStopped)
+        assertEquals(0, afterWait, "nothing more was asked once the account had to wait")
+        clock.advance(Duration.ofMinutes(15))
+
+        // A group the account left: its posts are not read, so none counts as deleted.
+        val left = live.first { it.accountId != busy }
+        destinations.sync(
+            left.accountId,
+            emptyList(),
+            complete = true,
+            NewDestinationDefaults(Defaults.NEW_DESTINATION_RULES, ZoneId.of("UTC")),
+            "owner",
+        )
+        readers[left.accountId] = object : PacedReader({ clock.instant() }) {
+            override suspend fun read(chatId: Long, messageIds: List<Long>) =
+                autopost.core.domain.ChatRead.Read(messageIds.associateWith { autopost.core.domain.MetricRead.Gone })
+        }
+        checker.recheck()
+        assertTrue(live.filter { it.accountId == left.accountId }.none { metrics.metricOf(it.id)?.deletedAt != null })
+
+        // A reader that asks to wait: that account stops at once and waits in full; the others go on.
+        val first = live.first().accountId
+        readers[first] = object : PacedReader({ clock.instant() }) {
+            override suspend fun read(chatId: Long, messageIds: List<Long>) = autopost.core.domain.ChatRead.Wait(900)
+        }
+        clock.advance(Duration.ofHours(1))
+        val before = clock.instant()
+        val second = checker.recheck()
+        assertEquals(setOf(first), second.accountsStopped)
+        assertTrue(checkNotNull(posts.accountWaitUntil(first)) >= before.plusSeconds(900))
+    }
+
     private fun Kit.goLive(ids: List<Long>) {
         liveAllowed = true
         ids.forEach { assertTrue(destinations.setLive(it, live = true, "owner")) }
@@ -784,6 +887,7 @@ class FakeChat : ChatPosting {
     val next = ArrayDeque<ChatSendResult>()
     var attempts = 0
     var deliverOnNoAnswer = false
+    var nextMessageId = 1000L
 
     /** The next this-many failed sends still reach the chat (Telegram got it, the answer was lost). */
     var deliverDespiteError = 0
@@ -797,9 +901,9 @@ class FakeChat : ChatPosting {
 
     override suspend fun send(chatId: Long, text: String, image: java.nio.file.Path?): ChatSendResult {
         attempts++
-        val r = next.removeFirstOrNull() ?: ChatSendResult.Sent
+        val r = next.removeFirstOrNull() ?: ChatSendResult.Sent(nextMessageId++)
         val arrives = when (r) {
-            ChatSendResult.Sent -> true
+            is ChatSendResult.Sent -> true
             ChatSendResult.NoAnswer -> deliverOnNoAnswer
             is ChatSendResult.Failed -> (deliverDespiteError > 0).also { if (it) deliverDespiteError-- }
         }
