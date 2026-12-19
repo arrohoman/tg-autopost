@@ -333,6 +333,11 @@ class ReadyPostService(
             language = post.language,
         )
         val drawn = post.template?.let { images.drawnImage(product.id, it.id, it.version, post.language) }
+        val layout = post.template?.let { images.template(it.id, it.version) }?.layout
+        val imageValues = buildMap {
+            put("title", product.title)
+            put("description", product.description)
+        }
         return PreviewInput(
             text = text.text,
             language = post.language,
@@ -343,6 +348,8 @@ class ReadyPostService(
             ruleProblems = DraftCheck.check(text.text, text.backTranslation, context),
             checksFailing = product.state != ProductState.ACTIVE || product.counters.failedLoads > 0,
             captionLimit = captionLimit(),
+            templateHasLanguage = layout == null || TemplateWords.hasLanguage(layout, post.language),
+            imageShowsLink = layout != null && TemplateWords.showsLink(layout, post.language, imageValues) == true,
         )
     }
 

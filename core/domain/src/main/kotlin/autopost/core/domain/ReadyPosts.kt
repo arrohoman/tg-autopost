@@ -88,6 +88,12 @@ enum class PreviewWarning(val blocks: Boolean = false) {
 
     /** The product's last checks failed, or it is not active. */
     CHECKS_FAILING,
+
+    /** The template's own words have no version in this language: the image would be wrong (Sprint 10). */
+    TEMPLATE_LANGUAGE(blocks = true),
+
+    /** The image shows a link or an @name: it goes only to groups that allow links (Sprint 10). */
+    IMAGE_SHOWS_LINK,
 }
 
 /** What the preview needs to know. [captionLimit] comes from TDLib's `message_caption_length_max` when connected. */
@@ -101,6 +107,9 @@ data class PreviewInput(
     val ruleProblems: List<DraftProblem>,
     val checksFailing: Boolean,
     val captionLimit: Int = PreviewRules.TELEGRAM_CAPTION_LIMIT,
+    /** False when the template's own words have no version in [language]. */
+    val templateHasLanguage: Boolean = true,
+    val imageShowsLink: Boolean = false,
 )
 
 /** One platform's view of the words, and how long they are there. */
@@ -158,9 +167,18 @@ object PreviewRules {
         val used = placeholder.findAll(input.text).map { it.groupValues[1] }.toSet()
         if (used.any { it in setOf("link", "support") && input.filled[it].isNullOrBlank() }) add(PreviewWarning.LINK_NOT_SET)
         if (input.linksAllowed && "link" !in used) add(PreviewWarning.NO_LINK)
-        if (!input.hasImage) add(PreviewWarning.NO_IMAGE)
-        if (input.hasImage && input.imageLanguage != null && input.imageLanguage != input.language) add(PreviewWarning.IMAGE_LANGUAGE)
         if (input.checksFailing) add(PreviewWarning.CHECKS_FAILING)
+        addAll(imageWarnings(input))
+    }
+
+    /** What the image says: none at all, the wrong language, words not written in it, or a link drawn on it. */
+    private fun imageWarnings(input: PreviewInput): List<PreviewWarning> = when {
+        !input.hasImage -> listOf(PreviewWarning.NO_IMAGE)
+        else -> listOfNotNull(
+            PreviewWarning.IMAGE_LANGUAGE.takeIf { input.imageLanguage != null && input.imageLanguage != input.language },
+            PreviewWarning.TEMPLATE_LANGUAGE.takeIf { !input.templateHasLanguage },
+            PreviewWarning.IMAGE_SHOWS_LINK.takeIf { input.imageShowsLink },
+        )
     }
 
     fun blocksApproval(warnings: List<PreviewWarning>): Boolean = warnings.any { it.blocks }

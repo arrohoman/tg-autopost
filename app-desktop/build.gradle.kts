@@ -30,6 +30,7 @@ dependencies {
     implementation(compose.desktop.currentOs)
     implementation(libs.compose.material3)
     implementation(libs.kotlinx.coroutines.swing)
+    implementation(libs.jna.platform)
 
     testImplementation(project(":testing"))
 }

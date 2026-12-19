@@ -1,0 +1,93 @@
+-- v10 -> v11: posts to destinations, the send log and schedule decisions (Sprint 10).
+CREATE TABLE post (
+    id INTEGER NOT NULL PRIMARY KEY,
+    ready_post_id INTEGER NOT NULL REFERENCES ready_post(id),
+    destination_id INTEGER NOT NULL REFERENCES community(id),
+    account_id INTEGER NOT NULL REFERENCES account(id),
+    product_id INTEGER NOT NULL REFERENCES product(id),
+    language TEXT NOT NULL,
+    slot_at_ms INTEGER NOT NULL,
+    slot_date TEXT NOT NULL,
+    send_key TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('PLANNED', 'QUEUED', 'FILLED', 'SENDING', 'SENT', 'FAILED', 'UNKNOWN', 'HELD', 'MISSED', 'SKIPPED', 'EXPIRED', 'CANCELLED', 'CLOSED')),
+    state_at_ms INTEGER NOT NULL,
+    reason TEXT,
+    filled_text TEXT,
+    image_file TEXT,
+    dry_run INTEGER NOT NULL CHECK (dry_run IN (0, 1)),
+    sent_at_ms INTEGER,
+    created_at_ms INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX post_send_key ON post(send_key) WHERE state NOT IN ('MISSED', 'SKIPPED', 'EXPIRED', 'CANCELLED');
+
+CREATE INDEX post_by_state ON post(state, slot_at_ms);
+
+CREATE INDEX post_by_destination ON post(destination_id, slot_at_ms);
+
+CREATE TRIGGER post_slot_fixed BEFORE UPDATE OF ready_post_id, destination_id, account_id, product_id, language, slot_at_ms, slot_date, send_key, created_at_ms ON post
+BEGIN
+    SELECT RAISE(ABORT, 'a post keeps its slot; plan a new one instead');
+END;
+
+CREATE TRIGGER post_sent_fixed BEFORE UPDATE OF filled_text, image_file, dry_run ON post
+BEGIN
+    SELECT RAISE(ABORT, 'what was sent is never changed')
+    WHERE old.state IN ('SENDING', 'SENT', 'UNKNOWN', 'CLOSED');
+END;
+
+CREATE TRIGGER post_sent_time_fixed BEFORE UPDATE OF sent_at_ms ON post
+BEGIN
+    SELECT RAISE(ABORT, 'when it was sent is never changed')
+    WHERE old.sent_at_ms IS NOT NULL;
+END;
+
+CREATE TRIGGER post_no_delete BEFORE DELETE ON post
+BEGIN
+    SELECT RAISE(ABORT, 'posts are kept');
+END;
+
+CREATE TABLE send_log (
+    id INTEGER NOT NULL PRIMARY KEY,
+    post_id INTEGER NOT NULL REFERENCES post(id),
+    at_ms INTEGER NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('DRY_RUN', 'LIVE')),
+    text TEXT NOT NULL,
+    image_file TEXT,
+    image_sha256 TEXT
+);
+
+CREATE INDEX send_log_by_post ON send_log(post_id);
+
+CREATE TRIGGER send_log_no_update BEFORE UPDATE ON send_log
+BEGIN
+    SELECT RAISE(ABORT, 'the send log is append-only');
+END;
+
+CREATE TRIGGER send_log_no_delete BEFORE DELETE ON send_log
+BEGIN
+    SELECT RAISE(ABORT, 'the send log is append-only');
+END;
+
+CREATE TABLE schedule_event (
+    id INTEGER NOT NULL PRIMARY KEY,
+    at_ms INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('MOVED', 'PUSHED', 'SKIPPED', 'HELD', 'RELEASED', 'CANCELLED', 'DROPPED', 'REPLANNED')),
+    post_id INTEGER REFERENCES post(id),
+    product_id INTEGER NOT NULL REFERENCES product(id),
+    destination_id INTEGER REFERENCES community(id),
+    from_ms INTEGER,
+    to_ms INTEGER,
+    note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TRIGGER schedule_event_no_update BEFORE UPDATE ON schedule_event
+BEGIN
+    SELECT RAISE(ABORT, 'schedule events are append-only');
+END;
+
+CREATE TRIGGER schedule_event_no_delete BEFORE DELETE ON schedule_event
+BEGIN
+    SELECT RAISE(ABORT, 'schedule events are append-only');
+END;

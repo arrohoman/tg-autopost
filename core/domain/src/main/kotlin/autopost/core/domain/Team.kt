@@ -20,6 +20,7 @@ enum class Action(val ownerOnly: Boolean = false) {
     EXPORT_AUDIT,
     MANAGE_DESTINATIONS,
     MANAGE_PRODUCTS,
+    SCHEDULE,
     EDIT_SETTINGS(ownerOnly = true),
     MANAGE_TEAM(ownerOnly = true),
     AUTO_APPROVE(ownerOnly = true),
@@ -112,6 +113,7 @@ object TeamPermissions {
             Action.PAUSE,
             Action.VIEW_AUDIT,
             Action.EXPORT_AUDIT,
+            Action.SCHEDULE,
         ),
         Role.STAFF to setOf(Action.VIEW_QUEUE, Action.REQUEST_REDRAFT),
     )

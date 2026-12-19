@@ -102,6 +102,9 @@ object DraftCheck {
         "lowest price", "cheapest", "free",
     )
 
+    /** Links and @names in [text]: words drawn on an image count as links too (Sprint 10). */
+    fun typedLinks(text: String): List<String> = typedLink.findAll(normal(text)).map { it.value }.toList()
+
     fun check(text: String, backTranslation: String, context: DraftContext): List<DraftProblem> = buildList {
         val shown = normal(text)
         val back = normal(backTranslation)

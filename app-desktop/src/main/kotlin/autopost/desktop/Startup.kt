@@ -12,6 +12,7 @@ import autopost.core.data.EncryptedDatabase
 import autopost.core.data.ImageRepository
 import autopost.core.data.OpenDatabase
 import autopost.core.data.PinLock
+import autopost.core.data.PostRepository
 import autopost.core.data.PostTextRepository
 import autopost.core.data.ProductRepository
 import autopost.core.data.ReadyPostRepository
@@ -65,6 +66,7 @@ class AppServices(
     val images: ImageRepository = ImageRepository(db.database, clock, audit)
     val readyPosts: ReadyPostRepository = ReadyPostRepository(db.database, clock, audit, texts)
     val bot: BotRepository = BotRepository(db.database, clock, audit)
+    val posts: PostRepository = PostRepository(db.database, clock, audit)
 
     /** For work that outlives a screen, such as TDLib sessions. Cancelled on close. */
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + io)

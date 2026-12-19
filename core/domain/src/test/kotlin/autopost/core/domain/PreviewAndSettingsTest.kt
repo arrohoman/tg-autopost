@@ -78,8 +78,23 @@ class PreviewAndSettingsTest {
                 PreviewWarning.MESSAGE_TOO_LONG,
                 PreviewWarning.WORDS_BREAK_RULES,
                 PreviewWarning.LINK_NOT_SET,
+                PreviewWarning.TEMPLATE_LANGUAGE,
             ),
             PreviewWarning.entries.filter { it.blocks }.toSet(),
+        )
+    }
+
+    @Test
+    fun `template words missing in the language block approval, and an image that shows a link is flagged`() {
+        val missing = PreviewRules.warnings(input("Hola {link}").copy(templateHasLanguage = false))
+        assertTrue(PreviewWarning.TEMPLATE_LANGUAGE in missing)
+        assertTrue(PreviewRules.blocksApproval(missing))
+        val link = PreviewRules.warnings(input("Hola {link}").copy(imageShowsLink = true))
+        assertTrue(PreviewWarning.IMAGE_SHOWS_LINK in link)
+        assertFalse(PreviewRules.blocksApproval(link), "it is approved; the planner keeps it out of groups without links")
+        assertFalse(
+            PreviewWarning.TEMPLATE_LANGUAGE in
+                PreviewRules.warnings(input("Hola {link}", hasImage = false).copy(templateHasLanguage = false)),
         )
     }
 

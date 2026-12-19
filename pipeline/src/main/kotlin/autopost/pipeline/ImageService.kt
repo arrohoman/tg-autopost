@@ -5,6 +5,7 @@ import autopost.core.data.ImageRecord
 import autopost.core.data.ImageRepository
 import autopost.core.data.NewImage
 import autopost.core.data.TemplateVersion
+import autopost.core.domain.DraftCheck
 import autopost.core.domain.ImageKeys
 import autopost.core.domain.LaunchLanguages
 import autopost.core.domain.Outcome
@@ -45,6 +46,12 @@ sealed interface ImageError {
     data class BadTemplate(val reason: String) : ImageError
 
     data class RenderFailed(val reason: String) : ImageError
+
+    /** The template's own words (a tagline, "12 MONTHS") have no version in this language: nothing is drawn. */
+    data class TemplateWordsMissing(val language: String) : ImageError
+
+    /** The approved template version is not the one saved under that number (its layout changed): nothing is drawn. */
+    data object NotTheApprovedTemplate : ImageError
 }
 
 /** An image ready to post: the file, and whether it was drawn now or reused. */
@@ -86,11 +93,10 @@ class ImageService(
         return Outcome.Ok(images.saveTemplate(id, withPhoto.toString(), ImageKeys.placeholders(texts), actor))
     }
 
+    /** Every word of every box, in every language it is written in (for the price check and the placeholders). */
     private fun boxTexts(json: JsonObject): List<String>? {
         val boxes = json["boxes"] as? JsonArray ?: return null
-        val texts = boxes.map { box ->
-            ((box as? JsonObject)?.get("text") as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
-        }
+        val texts = boxes.flatMap { box -> TemplateWords.allTexts((box as? JsonObject)?.get("text")) ?: return null }
         return texts.ifEmpty { null }
     }
 
@@ -116,8 +122,27 @@ class ImageService(
         product.price?.takeIf(PriceRules::canShow)?.let { put("price", PriceText.show(it)) }
     }
 
-    suspend fun imageFor(product: CatalogProduct, templateId: String, language: String): Outcome<ProductImage, ImageError> {
-        val template = images.latestTemplate(templateId)
+    suspend fun imageFor(product: CatalogProduct, templateId: String, language: String): Outcome<ProductImage, ImageError> =
+        imageOf(product, images.latestTemplate(templateId), language)
+
+    /**
+     * The image from exactly the template version a person approved (Sprint 10: the send step never draws from a newer
+     * one). A version whose layout no longer matches the approved hash is refused.
+     */
+    suspend fun imageForVersion(product: CatalogProduct, template: TemplateRef, language: String): Outcome<ProductImage, ImageError> {
+        val saved = images.template(template.id, template.version) ?: return Outcome.Err(ImageError.NoSuchTemplate)
+        if (saved.layoutHash != template.layoutHash) return Outcome.Err(ImageError.NotTheApprovedTemplate)
+        return imageOf(product, saved, language)
+    }
+
+    /**
+     * Whether the image would show a link or an @name, in its own words or the product's (Sprint 10: words drawn on an
+     * image count as links, so it goes only where links are allowed). Null if the words cannot be read in that language.
+     */
+    fun showsLink(product: CatalogProduct, template: TemplateVersion, language: String): Boolean? =
+        TemplateWords.showsLink(template.layout, language, valuesFor(product))
+
+    private suspend fun imageOf(product: CatalogProduct, template: TemplateVersion?, language: String): Outcome<ProductImage, ImageError> {
         val problem = when {
             LaunchLanguages.byCode(language) == null -> ImageError.NotALaunchLanguage(language)
             template == null -> ImageError.NoSuchTemplate
@@ -166,8 +191,13 @@ class ImageService(
     }
 
     private suspend fun draw(job: Job): Outcome<ProductImage, ImageError> {
-        val layout = runCatching { Json.parseToJsonElement(job.template.layout).jsonObject }.getOrNull()
+        val saved = runCatching { Json.parseToJsonElement(job.template.layout).jsonObject }.getOrNull()
             ?: return Outcome.Err(ImageError.BadTemplate("the saved layout is not JSON"))
+        // The helper gets the words in this language only.
+        val layout = when (val r = TemplateWords.resolve(saved, job.language)) {
+            is Outcome.Ok -> r.value
+            is Outcome.Err -> return Outcome.Err(r.error)
+        }
         val name = "${job.key}.png"
         val args = buildJsonObject {
             put("template", layout)
@@ -217,5 +247,80 @@ class ImageService(
         const val RENDER_SECONDS = 60L
         val PLACEHOLDER = Regex("""\{[a-z_]+\}""")
         val PHOTO_NAME = Regex("""[A-Za-z0-9][A-Za-z0-9._-]{0,120}""")
+    }
+}
+
+/**
+ * A template box's words may be one text for every language, or one per language: {"en": "12 MONTHS", "es": "12 MESES"}
+ * (Sprint 10). Words drawn on an image are post text too: they are approved with the ready post in each language.
+ */
+object TemplateWords {
+    /** Every text a box holds, or null if its text is neither a string nor an object of strings. */
+    fun allTexts(text: kotlinx.serialization.json.JsonElement?): List<String>? = when {
+        text is JsonPrimitive && text.isString -> listOf(text.content)
+        text is JsonObject && text.isNotEmpty() -> text.values.map { v ->
+            (v as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?: return null
+        }
+        else -> null
+    }
+
+    /** The words of each box in [language]. A box written per language that lacks this one is an error, never English. */
+    fun forLanguage(layout: JsonObject, language: String): Outcome<List<String>, ImageError> {
+        val boxes = layout["boxes"] as? JsonArray ?: return Outcome.Err(ImageError.BadTemplate("no boxes"))
+        return Outcome.Ok(
+            boxes.map { box ->
+                when (val text = (box as? JsonObject)?.get("text")) {
+                    is JsonPrimitive -> text.content
+                    is JsonObject -> (text[language] as? JsonPrimitive)?.content
+                        ?: return Outcome.Err(ImageError.TemplateWordsMissing(language))
+                    else -> return Outcome.Err(ImageError.BadTemplate("a box has no text"))
+                }
+            },
+        )
+    }
+
+    /**
+     * Whether the words drawn in [language] (the template's own and the product's values, the price left out) show a
+     * link or an @name. Null if the layout cannot be read in that language.
+     */
+    fun showsLink(layoutJson: String, language: String, values: Map<String, String>): Boolean? {
+        val layout = runCatching { Json.parseToJsonElement(layoutJson).jsonObject }.getOrNull() ?: return null
+        val words = (forLanguage(layout, language) as? Outcome.Ok)?.value ?: return null
+        val drawn = words.joinToString("\n") { t ->
+            NAMED.replace(t) { m ->
+                if (m.groupValues[1] ==
+                    "price"
+                ) {
+                    " "
+                } else {
+                    values[m.groupValues[1]].orEmpty()
+                }
+            }
+        }
+        return DraftCheck.typedLinks(drawn).isNotEmpty()
+    }
+
+    /** Whether the template has words for [language] (every per-language box has that language). */
+    fun hasLanguage(layoutJson: String, language: String): Boolean {
+        val layout = runCatching { Json.parseToJsonElement(layoutJson).jsonObject }.getOrNull() ?: return false
+        // Only a missing language counts here; a layout with no boxes has no words to miss.
+        return (forLanguage(layout, language) as? Outcome.Err)?.error !is ImageError.TemplateWordsMissing
+    }
+
+    private val NAMED = Regex("""\{([a-z_]+)\}""")
+
+    /** The layout with every box's text in [language] only, as the helper reads it. */
+    fun resolve(layout: JsonObject, language: String): Outcome<JsonObject, ImageError> {
+        val words = when (val r = forLanguage(layout, language)) {
+            is Outcome.Ok -> r.value
+            is Outcome.Err -> return r
+        }
+        val boxes = (layout["boxes"] as JsonArray).mapIndexed { i, box ->
+            JsonObject(
+                (box as JsonObject) + ("text" to JsonPrimitive(words[i])),
+            )
+        }
+        return Outcome.Ok(JsonObject(layout + ("boxes" to JsonArray(boxes))))
     }
 }

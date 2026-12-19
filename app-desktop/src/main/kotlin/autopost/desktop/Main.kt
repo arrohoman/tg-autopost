@@ -119,8 +119,9 @@ private fun runPrimary(profile: BuildProfile, dryRunForced: Boolean, paths: AppP
     }
     val approvals = services?.let { Approvals(it, telegram, paths.images) }
     val bot = if (services != null && approvals != null) BotRunner(services, approvals, profile).also { it.restart() } else null
+    val schedule = services?.let { SchedulerRunner(it, telegram).also { r -> r.start() } }
     try {
-        val parts = AppParts(telegram, communities, approvals, current, bot)
+        val parts = AppParts(telegram, communities, approvals, current, bot, schedule)
         runApp(AppLaunch(profile, dryRunForced, startup, paths, parts), activations.asSharedFlow()) {
             activations.tryEmit(Unit)
         }
@@ -152,6 +153,7 @@ private class AppLaunch(
     val approvals: Approvals? get() = parts.approvals
     val current: CurrentPerson get() = parts.current
     val bot: BotRunner? get() = parts.bot
+    val schedule: SchedulerRunner? get() = parts.schedule
 }
 
 /** The services built once the database is open. */
@@ -161,11 +163,13 @@ private class AppParts(
     val approvals: Approvals?,
     val current: CurrentPerson,
     val bot: BotRunner?,
+    val schedule: SchedulerRunner?,
 )
 
 /** The home tabs, each shown only to someone whose role allows its [action]. */
 private enum class HomeTab(val action: Action) {
     QUEUE(Action.VIEW_QUEUE),
+    SCHEDULE(Action.VIEW_QUEUE),
     ACCOUNTS(Action.MANAGE_ACCOUNTS),
     COMMUNITIES(Action.MANAGE_DESTINATIONS),
     AUDIT(Action.VIEW_AUDIT),
@@ -275,6 +279,7 @@ private fun HomeScreen(
             }
             when (tab) {
                 HomeTab.QUEUE -> approvals?.let { QueueSection(it, services, person) }
+                HomeTab.SCHEDULE -> launch.schedule?.let { ScheduleSection(it, services, person) }
                 HomeTab.ACCOUNTS -> telegram?.let { AccountsSection(it) }
                 HomeTab.COMMUNITIES -> if (telegram != null && communities != null) CommunitiesSection(communities, telegram)
                 HomeTab.AUDIT -> AuditSection(services, person)

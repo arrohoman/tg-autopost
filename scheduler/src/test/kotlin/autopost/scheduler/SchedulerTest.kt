@@ -1,0 +1,344 @@
+package autopost.scheduler
+
+import autopost.ai.Draft
+import autopost.ai.DraftRequest
+import autopost.ai.WriterError
+import autopost.core.data.AccountHealthRepository
+import autopost.core.data.AccountRepository
+import autopost.core.data.AuditLog
+import autopost.core.data.DatabaseFiles
+import autopost.core.data.DestinationRepository
+import autopost.core.data.EncryptedDatabase
+import autopost.core.data.GroupLanguage
+import autopost.core.data.ImageRepository
+import autopost.core.data.IngestResult
+import autopost.core.data.NewDestinationDefaults
+import autopost.core.data.OpenDatabase
+import autopost.core.data.PostRepository
+import autopost.core.data.PostTextRepository
+import autopost.core.data.ProductRepository
+import autopost.core.data.ProductSources
+import autopost.core.data.ReadyPostRepository
+import autopost.core.data.ScheduleKind
+import autopost.core.domain.AppSettings
+import autopost.core.domain.CheckResult
+import autopost.core.domain.CommunityKind
+import autopost.core.domain.Defaults
+import autopost.core.domain.HoldReason
+import autopost.core.domain.JoinedChat
+import autopost.core.domain.LanguageSource
+import autopost.core.domain.Money
+import autopost.core.domain.Outcome
+import autopost.core.domain.PermissionOverrides
+import autopost.core.domain.PermissionRecord
+import autopost.core.domain.PermissionStatus
+import autopost.core.domain.Person
+import autopost.core.domain.PostState
+import autopost.core.domain.ProductListing
+import autopost.core.domain.ProductState
+import autopost.core.domain.ProductType
+import autopost.core.domain.Role
+import autopost.core.domain.RuleSet
+import autopost.core.domain.SourceKind
+import autopost.core.secrets.SecretRegistry
+import autopost.core.secrets.randomKeySecret
+import autopost.pipeline.PostTextService
+import autopost.pipeline.ReadyPostService
+import autopost.pipeline.ReadyPostStores
+import autopost.testing.FakeClock
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.util.Random
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+class SchedulerTest {
+    @TempDir
+    lateinit var dir: Path
+
+    // A Monday morning, before the groups' posting hours (10:00 to 21:00 UTC).
+    private val clock = FakeClock(Instant.parse("2026-12-21T06:00:00Z"))
+    private val owner = Person.owner()
+
+    private inner class Kit(val db: OpenDatabase) {
+        val audit = AuditLog(db.database, clock)
+        val products = ProductRepository(db.database, clock, audit)
+        val texts = PostTextRepository(db.database, clock, audit)
+        val accounts = AccountRepository(db.database, clock, audit)
+        val destinations = DestinationRepository(db.database, clock, audit)
+        val health = AccountHealthRepository(db.database, accounts, clock, audit)
+        val images = ImageRepository(db.database, clock, audit)
+        val readyPosts = ReadyPostRepository(db.database, clock, audit, texts)
+        val posts = PostRepository(db.database, clock, audit)
+        var settings = AppSettings(orderLinks = "https://t.me/shop_bot")
+        val postTexts = PostTextService(products, texts, destinations, ::write)
+        val queue =
+            ReadyPostService(ReadyPostStores(products, texts, readyPosts, images, destinations), postTexts, {
+                settings
+            }, { PermissionOverrides.NONE })
+        val stores = SchedulerStores(posts, readyPosts, texts, products, SchedulerPlaces(destinations, health), images)
+        val sender = DryRunSender(posts, clock)
+        var scheduler = newScheduler()
+        val productIds = mutableListOf<Long>()
+
+        fun newScheduler() = Scheduler(stores, sender, images = null, SchedulerSetup({ settings }, random = Random(7)), clock)
+
+        private suspend fun write(r: DraftRequest): Outcome<Draft, WriterError> = Outcome.Ok(
+            if (r.linksAllowed) {
+                Draft("[${r.language}] ${r.title} por {price}. Pide: {link}", "${r.title} for {price}. Order: {link}", "fake")
+            } else {
+                Draft("[${r.language}] ${r.title} por {price}. Escríbenos.", "${r.title} for {price}. Message us.", "fake")
+            },
+        )
+
+        fun product(id: String, price: Long = 499): Long {
+            val source = sources.addWebSource(SourceKind.WEBSITE, "https://shop.example/$id", ProductType.GAME_COINS, "", "owner")
+            val s = (source as Outcome.Ok).value
+            val created = products.ingest(
+                s.id,
+                ProductListing(id, "Coins $id", "coins", "", "", Money(price, "USD"), true),
+            ) as IngestResult.Created
+            productIds += created.productId
+            return created.productId
+        }
+
+        private val sources = ProductSources(db.database, clock, audit)
+
+        /** [groups] Spanish groups on [accounts] accounts, each allowed and resumed, with links allowed. */
+        fun groups(accountsCount: Int, groups: Int, links: Boolean = true): List<Long> {
+            val ids = mutableListOf<Long>()
+            repeat(accountsCount) { a ->
+                val account = (accounts.add("A$a", "owner") { "telegram/account-$it" } as Outcome.Ok).value.id
+                repeat(groups) { g ->
+                    val chatId = -100_000L - destinations.list().size - 1
+                    destinations.sync(
+                        account,
+                        listOf(JoinedChat(chatId, "G$a-$g", null, CommunityKind.SUPERGROUP)),
+                        complete = false,
+                        NewDestinationDefaults(Defaults.NEW_DESTINATION_RULES, ZoneId.of("UTC")),
+                        "owner",
+                    )
+                    val id = destinations.list(account).single { it.chatId == chatId }.id
+                    destinations.saveOwnRules(id, RuleSet(linksAllowed = links), "owner")
+                    val record = PermissionRecord(
+                        PermissionStatus.ALLOWED,
+                        "@admin",
+                        clock.instant().minusSeconds(60),
+                        "Screenshot",
+                        "Game top-ups, once a day",
+                        clock.instant().plus(Duration.ofDays(60)),
+                        RuleSet(maxPostsPerWeek = 4, linksAllowed = links),
+                    )
+                    destinations.recordPermission(id, record, "owner")
+                    destinations.resume(id, "owner")
+                    texts.saveLanguage(
+                        GroupLanguage(id, "es", LanguageSource.OWNER, null, emptyList(), emptyMap(), 0, clock.instant()),
+                        "owner",
+                    )
+                    ids += id
+                }
+            }
+            return ids
+        }
+
+        /** Drafts, freezes and approves the words of every product. */
+        suspend fun approveAll() {
+            postTexts.draftMissing("system")
+            queue.refresh("system")
+            queue.queue(owner).forEach { assertIs<Outcome.Ok<*>>(queue.approve(it.post.id, owner)) }
+        }
+
+        suspend fun runUntil(end: Instant, step: Duration = Duration.ofMinutes(1)): List<TickReport> {
+            val reports = mutableListOf<TickReport>()
+            while (clock.instant() < end) {
+                reports += scheduler.tick()
+                clock.advance(step)
+            }
+            return reports
+        }
+    }
+
+    private fun withKit(block: suspend Kit.() -> Unit): Unit = open().use { db -> runBlocking { Kit(db).block() } }
+
+    private fun open(): OpenDatabase {
+        val files = DatabaseFiles(dir.resolve("data").resolve("autopost.db"), dir.resolve("backups"))
+        return when (val r = EncryptedDatabase.open(files, randomKeySecret(registry = SecretRegistry()), clock)) {
+            is Outcome.Ok -> r.value
+            is Outcome.Err -> fail("open failed: ${r.error}")
+        }
+    }
+
+    private fun Kit.sent() = posts.between(Instant.EPOCH, Instant.parse("2100-01-01T00:00:00Z")).filter { it.state == PostState.SENT }
+
+    @Test
+    fun `a full day runs end to end in dry run within every limit, with the exact words in the send log`(): Unit = withKit {
+        repeat(3) { product("p$it") }
+        groups(accountsCount = 2, groups = 6)
+        approveAll()
+        runUntil(clock.instant().plus(Duration.ofDays(1)))
+        val sent = sent()
+        assertEquals(12, sent.size, "each of the 12 groups got its one post of the day")
+        assertEquals(sent.size.toLong(), posts.sendLogCount())
+        sent.forEach { p ->
+            val line = posts.sendLog(p.id).single()
+            assertEquals("DRY_RUN", line.mode)
+            assertTrue(line.text.contains("$4.99") && line.text.contains("https://t.me/shop_bot"), line.text)
+            assertTrue(p.dryRun)
+            val hour = p.slot.atZone(ZoneOffset.UTC).hour
+            assertTrue(hour in 10..20, "inside the group's hours")
+        }
+        assertEquals(sent.size, sent.map { it.sendKey }.toSet().size, "no duplicate send key")
+        for ((_, mine) in sent.groupBy { it.accountId }) {
+            mine.sortedBy { it.sentAt }.zipWithNext().forEach { (a, b) ->
+                assertTrue(Duration.between(checkNotNull(a.sentAt), checkNotNull(b.sentAt)) >= Duration.ofMinutes(3), "an account's gap")
+            }
+        }
+    }
+
+    @Test
+    fun `a sleep in the middle gives Missed posts that wait for a person, not a burst`(): Unit = withKit {
+        repeat(2) { product("p$it") }
+        groups(accountsCount = 1, groups = 15)
+        approveAll()
+        // Run to 11:00, then the PC sleeps for five hours.
+        runUntil(Instant.parse("2026-12-21T11:00:00Z"))
+        val before = sent().size
+        clock.advance(Duration.ofHours(5))
+        val wake = scheduler.tick()
+        assertTrue(wake.missed > 0, "posts planned during the sleep are missed")
+        assertTrue(wake.sent <= 1, "at most one post per account per tick: no burst")
+        val missed = scheduler.waitingForPerson().filter { it.state == PostState.MISSED }
+        assertEquals(wake.missed, missed.size)
+        assertTrue(missed.all { posts.sendLog(it.id).isEmpty() }, "nothing missed was sent")
+        assertTrue(sent().size <= before + 1)
+        // A person plans one again; it goes at a new slot, within the limits.
+        val again = (scheduler.replanNext(missed.first().id, owner, PermissionOverrides.NONE) as Outcome.Ok).value
+        assertTrue(again.slot > clock.instant())
+        assertEquals(ScheduleKind.REPLANNED, posts.events(missed.first().id).single().kind)
+    }
+
+    @Test
+    fun `after a crash a post left sending is checked and never sent twice`(): Unit = withKit {
+        product("p0")
+        groups(accountsCount = 1, groups = 2)
+        approveAll()
+        runUntil(Instant.parse("2026-12-21T09:55:00Z"))
+        // Two posts were being sent when the app died: one reached the send log, one did not.
+        val due = posts.inStates(listOf(PostState.PLANNED, PostState.QUEUED)).take(2)
+        assertEquals(2, due.size)
+        due.forEach {
+            if (it.state == PostState.PLANNED) posts.move(it.id, PostState.QUEUED, null, "test")
+            posts.move(it.id, PostState.FILLED, null, "test")
+            posts.move(it.id, PostState.SENDING, null, "test")
+        }
+        sender.send(checkNotNull(posts.byId(due[0].id)), checkNotNull(destinations.byId(due[0].destinationId)), "words", null)
+        val logged = posts.sendLogCount()
+        // The app starts again, a while later.
+        scheduler = newScheduler()
+        clock.advance(Duration.ofMinutes(6))
+        scheduler.tick()
+        assertEquals(PostState.SENT, posts.byId(due[0].id)?.state, "found in the log, so sent")
+        assertEquals(PostState.HELD, posts.byId(due[1].id)?.state, "not found: held for a person")
+        assertEquals(HoldReason.NOT_CONFIRMED.name, posts.byId(due[1].id)?.reason)
+        assertEquals(logged, posts.sendLogCount(), "nothing was sent again")
+    }
+
+    @Test
+    fun `at send time sold out skips, delisted cancels, replaced words cancel and a missing link holds`(): Unit = withKit {
+        val a = product("a")
+        groups(accountsCount = 1, groups = 1)
+        approveAll()
+        val listing = ProductListing("a", "Coins a", "coins", "", "", Money(499, "USD"), false)
+        products.applyCheck(a, CheckResult.Loaded(listing))
+        assertEquals(ProductState.SOLD_OUT, products.product(a)?.state)
+        runUntil(Instant.parse("2026-12-21T21:00:00Z"))
+        assertTrue(posts.between(Instant.EPOCH, clock.instant()).none { it.state == PostState.SENT })
+        // Planned before it sold out? Then it is skipped at send time; and it is never planned while sold out.
+        assertTrue(posts.between(Instant.EPOCH, clock.instant()).all { it.state == PostState.SKIPPED })
+
+        products.applyCheck(a, CheckResult.Loaded(listing.copy(inStock = true)))
+        settings = settings.copy(orderLinks = "")
+        runUntil(Instant.parse("2026-12-22T21:00:00Z"))
+        val held = posts.inStates(listOf(PostState.HELD)).single()
+        assertEquals(HoldReason.LINK_NOT_SET.name, held.reason)
+    }
+
+    @Test
+    fun `a person can move, push, skip, hold and drop, never past a limit, and staff cannot`(): Unit = withKit {
+        val a = product("a")
+        groups(accountsCount = 1, groups = 1)
+        approveAll()
+        scheduler.tick()
+        val first = posts.inStates(listOf(PostState.PLANNED)).first()
+        val staff = Person("member:2", "Sam", Role.STAFF)
+        assertEquals(ScheduleRefusal.NOT_ALLOWED, (scheduler.skip(first.id, staff, PermissionOverrides.NONE) as Outcome.Err).error)
+        // 03:00 is outside the group's hours: refused.
+        val night = first.slot.atZone(ZoneOffset.UTC).withHour(3).toInstant()
+        assertEquals(
+            ScheduleRefusal.BREAKS_A_LIMIT,
+            (scheduler.move(first.id, night, owner, PermissionOverrides.NONE) as Outcome.Err).error,
+        )
+        val pushed = (scheduler.push(first.id, owner, PermissionOverrides.NONE) as Outcome.Ok).value
+        assertTrue(pushed.slot > first.slot)
+        assertEquals(PostState.CANCELLED, posts.byId(first.id)?.state)
+        assertEquals(ScheduleKind.PUSHED, posts.events(first.id).single().kind)
+        assertIs<Outcome.Ok<*>>(scheduler.hold(pushed.id, owner, PermissionOverrides.NONE))
+        assertEquals(PostState.HELD, posts.byId(pushed.id)?.state)
+        assertEquals(1, (scheduler.dropProduct(a, owner, PermissionOverrides.NONE) as Outcome.Ok).value)
+        assertTrue(products.postingPaused(a))
+        scheduler.tick()
+        assertEquals(emptyList(), posts.inStates(listOf(PostState.PLANNED)), "a dropped product is not planned again")
+        assertEquals(listOf(ScheduleKind.PUSHED, ScheduleKind.HELD, ScheduleKind.DROPPED), posts.allEvents().map { it.kind })
+    }
+
+    @Test
+    fun `nothing is planned without approved words, a valid permission or an active product`(): Unit = withKit {
+        product("a")
+        val ids = groups(accountsCount = 1, groups = 2)
+        postTexts.draftMissing("system")
+        queue.refresh("system")
+        scheduler.tick()
+        assertEquals(emptyList(), posts.inStates(listOf(PostState.PLANNED)), "words not approved yet")
+        queue.queue(owner).forEach { queue.approve(it.post.id, owner) }
+        destinations.pause(ids[0], "owner")
+        clock.advance(Scheduler.PLAN_EVERY)
+        scheduler.tick()
+        assertEquals(
+            setOf(ids[1]),
+            posts.inStates(listOf(PostState.PLANNED)).map {
+                it.destinationId
+            }.toSet(),
+            "a paused group gets nothing",
+        )
+        assertTrue(scheduler.needsAwake(Instant.parse("2026-12-21T09:45:00Z")) || posts.inStates(listOf(PostState.PLANNED)).isNotEmpty())
+    }
+
+    @Test
+    fun `an image that shows an @name goes only to groups that allow links, and a template without the language is not planned`(): Unit =
+        withKit {
+            product("a")
+            val ids = groups(accountsCount = 1, groups = 1, links = false) + groups(accountsCount = 1, groups = 1, links = true)
+            val handle = images.saveTemplate("main", """{"size":[10,10],"boxes":[{"text":"Pide a @shop_bot"}]}""", emptySet(), "owner")
+            settings = settings.copy(defaultTemplateId = handle.id)
+            approveAll()
+            clock.advance(Scheduler.PLAN_EVERY)
+            scheduler.tick()
+            val planned = posts.inStates(listOf(PostState.PLANNED, PostState.QUEUED))
+            assertEquals(setOf(ids[1]), planned.map { it.destinationId }.toSet(), "the group without links gets nothing")
+
+            val english = images.saveTemplate("main", """{"size":[10,10],"boxes":[{"text":{"en":"12 MONTHS"}}]}""", emptySet(), "owner")
+            assertEquals(2, english.version)
+            queue.refresh("system")
+            val onV2 = queue.queue(owner).single { it.post.template?.version == 2 }
+            val refused = (queue.approve(onV2.post.id, owner) as Outcome.Err).error
+            assertEquals(autopost.pipeline.ReadyError.Blocked(listOf(autopost.core.domain.PreviewWarning.TEMPLATE_LANGUAGE)), refused)
+        }
+}

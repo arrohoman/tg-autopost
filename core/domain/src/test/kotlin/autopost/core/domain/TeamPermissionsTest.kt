@@ -19,7 +19,7 @@ class TeamPermissionsTest {
         Role.MODERATOR to Action.entries.associateWith {
             it in setOf(
                 Action.VIEW_QUEUE, Action.APPROVE, Action.REJECT, Action.EDIT, Action.REQUEST_REDRAFT,
-                Action.CONFIRM_PRICE, Action.PAUSE, Action.VIEW_AUDIT, Action.EXPORT_AUDIT,
+                Action.CONFIRM_PRICE, Action.PAUSE, Action.VIEW_AUDIT, Action.EXPORT_AUDIT, Action.SCHEDULE,
             )
         },
         Role.STAFF to Action.entries.associateWith { it == Action.VIEW_QUEUE || it == Action.REQUEST_REDRAFT },
