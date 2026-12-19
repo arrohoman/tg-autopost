@@ -29,20 +29,15 @@ class TelegramChatPosting(private val posting: TelegramPosting) : ChatPosting {
 }
 
 /**
- * Whether this install may send for real at all (guardrail 12): a release build unless AUTOPOST_DRY_RUN=1, a dev build
- * only on Telegram's test environment. The owner's Go live switch per destination comes on top of this.
+ * Whether this install may send for real at all (guardrail 12): only a release build, and not with AUTOPOST_DRY_RUN=1. A
+ * dev build never goes live. The owner's Go live switch per destination comes on top of this.
  */
 class LiveGate(private val profile: BuildProfile, private val telegram: TelegramService?) {
-    fun mayGoLive(): Boolean = LivePolicy.mayGoLive(profile, System.getenv(), onTestDc = telegram?.usesTestDc == true)
+    fun mayGoLive(): Boolean = LivePolicy.mayGoLive(profile, System.getenv())
 
-    /**
-     * For one account: its own session must be on the environment the build allows. With no session ready this answers
-     * for the build as a whole, and the scheduler holds a live post until the session is back ([sessionReady]).
-     */
-    fun mayGoLive(accountId: Long): Boolean {
-        val session = telegram?.readySession(accountId) ?: return mayGoLive()
-        return LivePolicy.mayGoLive(profile, System.getenv(), onTestDc = session.onTestDc)
-    }
+    /** The same answer for every account: it depends on the build alone. */
+    @Suppress("UnusedParameter") // The scheduler asks per account; the answer is the build's.
+    fun mayGoLive(accountId: Long): Boolean = mayGoLive()
 
     fun sessionReady(accountId: Long): Boolean = telegram?.readySession(accountId) != null
 }

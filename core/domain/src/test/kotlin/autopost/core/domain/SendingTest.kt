@@ -43,11 +43,12 @@ class SendingTest {
     fun `dev builds refuse live mode outside the test DC, and AUTOPOST_DRY_RUN keeps any build in dry run`() {
         val none = emptyMap<String, String>()
         val forced = mapOf(DryRunPolicy.ENV_VAR to "1")
-        assertFalse(LivePolicy.mayGoLive(BuildProfile.DEV, none, onTestDc = false), "dev never reaches real Telegram")
-        assertTrue(LivePolicy.mayGoLive(BuildProfile.DEV, none, onTestDc = true))
-        assertFalse(LivePolicy.mayGoLive(BuildProfile.DEV, forced, onTestDc = true))
-        assertTrue(LivePolicy.mayGoLive(BuildProfile.RELEASE, none, onTestDc = false))
-        assertFalse(LivePolicy.mayGoLive(BuildProfile.RELEASE, forced, onTestDc = false))
+        // Only a release build goes live (owner, 2026-12-20): a dev build never does, not even on the test environment.
+        assertFalse(LivePolicy.mayGoLive(BuildProfile.DEV, none), "dev never goes live")
+        assertFalse(LivePolicy.mayGoLive(BuildProfile.DEV, forced))
+        assertFalse(LivePolicy.mayGoLive(BuildProfile.DEV, mapOf("AUTOPOST_DRY_RUN" to "0")), "no setting turns a dev build live")
+        assertTrue(LivePolicy.mayGoLive(BuildProfile.RELEASE, none))
+        assertFalse(LivePolicy.mayGoLive(BuildProfile.RELEASE, forced))
     }
 
     /** Guardrail tests: each fails if a limit in CLAUDE.md is loosened. Changing them needs the owner (guardrail 2). */

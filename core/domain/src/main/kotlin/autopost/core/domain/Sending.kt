@@ -72,12 +72,12 @@ object SendErrors {
 
 /**
  * Who may switch a destination live, and when a live send may really reach Telegram (guardrail 12). Only the owner
- * switches live, per destination. A release build sends for real unless `AUTOPOST_DRY_RUN=1`; a dev or CI build sends
- * only on Telegram's test environment, never to real Telegram.
+ * switches live, per destination, and only a release build ever sends for real, unless `AUTOPOST_DRY_RUN=1`. A dev or CI
+ * build never goes live, not even on Telegram's test environment (owner's decision, 2026-12-20).
  */
 object LivePolicy {
-    fun mayGoLive(profile: BuildProfile, environment: Map<String, String>, onTestDc: Boolean): Boolean = when (profile) {
+    fun mayGoLive(profile: BuildProfile, environment: Map<String, String>): Boolean = when (profile) {
         BuildProfile.RELEASE -> !DryRunPolicy.isForced(profile, environment)
-        BuildProfile.DEV -> onTestDc && environment[DryRunPolicy.ENV_VAR]?.trim() != "1"
+        BuildProfile.DEV -> false
     }
 }
