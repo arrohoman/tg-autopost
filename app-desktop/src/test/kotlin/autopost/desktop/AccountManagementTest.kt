@@ -26,6 +26,11 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
+private const val SETTLE_MS = 30_000L
+
+/** For the one test whose sign-out never ends: how long it waits before calling it failed. */
+private const val NEVER_ENDS_WAIT_MS = 400L
+
 class AccountManagementTest {
     @TempDir
     lateinit var dir: Path
@@ -35,7 +40,12 @@ class AccountManagementTest {
     private lateinit var services: AppServices
     private val opened = mutableListOf<TelegramService>()
 
-    private fun service(root: Path = AppPaths(dir).telegram, logoutWaitMs: Long = 400): TelegramService {
+    /**
+     * [logoutWaitMs] is a ceiling, not a pause: a sign-out returns as soon as TDLib reports it. It is long because ten
+     * clients on a busy CI runner can take a while (a 400 ms ceiling failed on Windows CI; the owner set 30 seconds).
+     * Only a test that waits for a sign-out that never ends passes a short one.
+     */
+    private fun service(root: Path = AppPaths(dir).telegram, logoutWaitMs: Long = SETTLE_MS): TelegramService {
         if (!::services.isInitialized) services = (startUp(AppPaths(dir), clock, TestProtector()) as StartupResult.Ready).services
         return TelegramService(BuildProfile.DEV, root, services, "0.0.1", { Outcome.Ok(engine) }, logoutWaitMs)
             .also {
@@ -114,7 +124,7 @@ class AccountManagementTest {
 
     @Test
     fun `if the account cannot be signed out nothing is deleted, unless the person says so`(): Unit = runBlocking {
-        val t = service()
+        val t = service(logoutWaitMs = NEVER_ENDS_WAIT_MS)
         val id = t.signInAll(1).single()
         val folder = Path.of(services.accounts.byId(id)!!.sessionFolder)
         engine.logOutEnds = false

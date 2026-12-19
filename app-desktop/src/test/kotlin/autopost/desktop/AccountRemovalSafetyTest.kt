@@ -37,7 +37,7 @@ import kotlin.test.assertTrue
  * A ceiling, not a pause: the tests that succeed return as soon as the scripted client settles. It is generous because the
  * Windows CI machine sometimes takes more than 3 seconds under load.
  */
-private const val SETTLE_MS = 20_000L
+private const val SETTLE_MS = 30_000L
 
 /** For the tests that expect the logout to time out. */
 private const val SHORT_WAIT_MS = 600L
