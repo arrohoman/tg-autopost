@@ -77,6 +77,15 @@ class ImageRepository(private val db: AutopostDatabase, private val clock: Clock
 
     fun latestTemplate(id: String): TemplateVersion? = DbLock.run { q.latestTemplate(id).executeAsOneOrNull()?.toVersion() }
 
+    fun template(id: String, version: Int): TemplateVersion? = DbLock.run {
+        q.templateVersion(id, version.toLong()).executeAsOneOrNull()?.toVersion()
+    }
+
+    /** The newest image already drawn for this product, template version and language, if any (the preview panel). */
+    fun drawnImage(productId: Long, templateId: String, templateVersion: Int, language: String): ImageRecord? = DbLock.run {
+        q.newestImageFor(productId, templateId, templateVersion.toLong(), language).executeAsOneOrNull()?.toRecord()
+    }
+
     fun image(key: String): ImageRecord? = DbLock.run { q.imageByKey(key).executeAsOneOrNull()?.toRecord() }
 
     /**

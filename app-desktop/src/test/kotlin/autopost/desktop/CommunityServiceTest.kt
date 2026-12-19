@@ -1,11 +1,14 @@
 package autopost.desktop
 
 import autopost.core.domain.AccountAuthStatus
+import autopost.core.domain.ApprovalMode
 import autopost.core.domain.BuildProfile
 import autopost.core.domain.DestinationPauseReason
 import autopost.core.domain.Outcome
 import autopost.core.domain.PermissionRecord
 import autopost.core.domain.PermissionStatus
+import autopost.core.domain.Person
+import autopost.core.domain.Role
 import autopost.core.domain.RuleSet
 import autopost.testing.FakeClock
 import autopost.testing.TestProtector
@@ -69,6 +72,47 @@ class CommunityServiceTest {
         // The PC's zone was taken once, as a setting, for new destinations.
         assertEquals(ZoneId.systemDefault().id, services.settings.get("defaults.time_zone"))
         assertEquals(ZoneId.systemDefault(), list.first().timeZone)
+    }
+
+    @Test
+    fun `a Settings change to new-destination defaults applies to the next destination found and is in the audit log`(): Unit =
+        runBlocking {
+            val communities = setUp()
+            val account = signedInAccount()
+            engine.groups = mapOf(-1001L to ("Gamers" to "gamers"))
+            communities.refresh(account)
+            val first = communities.destinations.value.single().id
+            val settings = services.appSettings.read()
+            services.appSettings.save(settings.copy(newDestinationRules = settings.newDestinationRules.copy(maxPostsPerWeek = 2)), "owner")
+            assertTrue(services.audit.recent(5).any { it.actor == "owner" && it.subject == "defaults.rule.max_posts_per_week" })
+
+            engine.groups = mapOf(-1001L to ("Gamers" to "gamers"), -1002L to ("Deals" to null))
+            communities.refresh(account)
+            val second = communities.destinations.value.single { it.id != first }.id
+            assertEquals(2, communities.rules(second)?.effective?.maxPostsPerWeek, "the next destination starts with the new default")
+            assertEquals(4, communities.rules(first)?.effective?.maxPostsPerWeek, "a destination already found keeps its own")
+        }
+
+    @Test
+    fun `only the owner can save rules that turn on auto-approve, and changes are logged under the person`(): Unit = runBlocking {
+        var person = Person("member:1", "Mo", Role.MODERATOR)
+        services = (startUp(AppPaths(dir), clock, TestProtector()) as StartupResult.Ready).services
+        telegram = TelegramService(BuildProfile.DEV, AppPaths(dir).telegram, services, "0.0.1", { Outcome.Ok(engine) })
+        telegram.apiKeys.save("12345", "0123456789abcdef0123456789abcdef")
+        val communities = CommunityService(services, telegram) { person }
+        val account = signedInAccount()
+        engine.groups = mapOf(-1001L to ("Gamers" to "gamers"))
+        communities.refresh(account)
+        val id = communities.destinations.value.single().id
+        val auto = RuleSet(approvalMode = ApprovalMode.AUTO_FROM_TEMPLATES)
+        assertEquals(null, communities.saveRules(id, auto))
+        assertEquals(null, communities.savePreset("auto", auto))
+        assertEquals(ApprovalMode.EVERY_POST, communities.rules(id)?.effective?.approvalMode)
+        assertTrue(communities.saveRules(id, RuleSet(maxPostsPerWeek = 3)) != null)
+        assertTrue(services.audit.recent(5).any { it.action == "rules.saved" && it.actor == "member:1" })
+        person = Person.owner()
+        assertTrue(communities.saveRules(id, auto) != null)
+        assertEquals(ApprovalMode.AUTO_FROM_TEMPLATES, communities.rules(id)?.effective?.approvalMode)
     }
 
     @Test

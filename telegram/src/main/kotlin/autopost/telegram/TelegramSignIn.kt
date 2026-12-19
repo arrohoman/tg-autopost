@@ -61,6 +61,10 @@ class TelegramSignIn(
     private val mutex = Mutex()
     private val _view = MutableStateFlow(SignInView())
     val view: StateFlow<SignInView> = _view.asStateFlow()
+    private val _captionLimit = MutableStateFlow<Int?>(null)
+
+    /** Telegram's caption limit for this account, as TDLib reports it (`message_caption_length_max`). */
+    val captionLimit: StateFlow<Int?> = _captionLimit.asStateFlow()
     private var collector: Job? = null
 
     fun start() {
@@ -70,6 +74,7 @@ class TelegramSignIn(
                 if (update.type == "updateAuthorizationState") {
                     update["authorization_state"]?.jsonObject?.let { onAuthorizationState(it) }
                 }
+                TdOptions.captionLimit(update)?.let { _captionLimit.value = it }
             }
         }
         // TDLib starts a client on its first request; the reply is not needed.

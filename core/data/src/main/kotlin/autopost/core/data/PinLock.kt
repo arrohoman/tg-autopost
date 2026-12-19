@@ -78,7 +78,7 @@ class PinLock(
     }
 
     private companion object {
-        // Roles arrive in Sprint 8; until then the person at the PC is the actor.
-        const val LOCAL_USER = "local-user"
+        // The app PIN holder is the owner (Sprint 8); team members unlock with their own PIN in TeamRepository.
+        const val LOCAL_USER = "owner"
     }
 }

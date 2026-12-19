@@ -351,7 +351,7 @@ private fun RulesTab(d: DestinationView, communities: CommunityService) {
                     Strings.format("rules.change.${change.name}", Strings["rule.${field.key}"])
                 }
                     .ifEmpty { Strings["destination.saved"] }
-            }
+            } ?: Strings["rules.autoApproveOwnerOnly"]
         }
     }) { Text(Strings["rules.save"]) }
     message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -360,15 +360,17 @@ private fun RulesTab(d: DestinationView, communities: CommunityService) {
     Choice(Strings["rules.preset.none"], chosenPreset["name"].isNullOrEmpty()) { chosenPreset["name"] = "" }
     presets.keys.forEach { name -> Choice(name, chosenPreset["name"] == name) { chosenPreset["name"] = name } }
     OutlinedButton(onClick = {
-        communities.usePreset(d.id, chosenPreset["name"]?.ifEmpty { null }, clearOwn = true)
-        version++
+        if (communities.usePreset(d.id, chosenPreset["name"]?.ifEmpty { null }, clearOwn = true)) {
+            version++
+        } else {
+            message = Strings["rules.autoApproveOwnerOnly"]
+        }
     }) { Text(Strings["rules.preset.use"]) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Field(Strings["rules.preset.name"], newPreset) { newPreset = it }
         OutlinedButton(enabled = newPreset.isNotBlank(), onClick = {
             (form.toRuleSet() as? Outcome.Ok)?.let {
-                communities.savePreset(newPreset, it.value)
-                version++
+                if (communities.savePreset(newPreset, it.value) == null) message = Strings["rules.autoApproveOwnerOnly"] else version++
             }
         }) { Text(Strings["rules.preset.save"]) }
     }

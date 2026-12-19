@@ -29,5 +29,12 @@ class AuditLog(private val db: AutopostDatabase, private val clock: Clock) : App
         }
     }
 
+    /** Every entry, oldest first, for the CSV export. */
+    fun all(): List<AuditEntry> = DbLock.run {
+        db.auditLogQueries.allOldestFirst().executeAsList().map {
+            AuditEntry(it.id, Instant.ofEpochMilli(it.at_ms), it.actor, it.action, it.subject, it.detail)
+        }
+    }
+
     override fun count(): Long = DbLock.run { db.auditLogQueries.count().executeAsOne() }
 }

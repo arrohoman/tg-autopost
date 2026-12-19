@@ -63,3 +63,6 @@ DELETE FROM image WHERE image_key = ? AND kept = 0 AND last_used_ms < ?;
 
 changes:
 SELECT changes();
+
+newestImageFor:
+SELECT * FROM image WHERE product_id = ? AND template_id = ? AND template_version = ? AND language = ? ORDER BY last_used_ms DESC LIMIT 1;

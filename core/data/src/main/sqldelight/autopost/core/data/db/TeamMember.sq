@@ -1,12 +1,67 @@
--- A person on the owner's team (roles and permissions: Sprint 8).
+-- A person on the owner's team, with their own PIN (only a salted hash) and scope (Sprint 8). The owner is the app PIN holder.
 CREATE TABLE team_member (
     id INTEGER NOT NULL PRIMARY KEY,
     display_name TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('OWNER', 'MODERATOR', 'STAFF')),
     telegram_user_id INTEGER UNIQUE,
     active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
-    created_at_ms INTEGER NOT NULL
+    created_at_ms INTEGER NOT NULL,
+    pin_hash BLOB,
+    pin_salt BLOB,
+    pin_iterations INTEGER,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    last_failure_at_ms INTEGER,
+    scope_languages TEXT,
+    scope_product_types TEXT
+);
+
+-- The owner's changes to the default permission table: subject is 'role:<ROLE>' or 'member:<id>'.
+CREATE TABLE permission_override (
+    subject TEXT NOT NULL,
+    action TEXT NOT NULL,
+    allowed INTEGER NOT NULL CHECK (allowed IN (0, 1)),
+    PRIMARY KEY (subject, action)
 );
 
 insert:
 INSERT INTO team_member (display_name, role, telegram_user_id, created_at_ms) VALUES (?, ?, ?, ?);
+
+lastInsertedId:
+SELECT last_insert_rowid();
+
+all:
+SELECT * FROM team_member ORDER BY id;
+
+byId:
+SELECT * FROM team_member WHERE id = ?;
+
+setRole:
+UPDATE team_member SET role = ? WHERE id = ?;
+
+setActive:
+UPDATE team_member SET active = ? WHERE id = ?;
+
+setName:
+UPDATE team_member SET display_name = ? WHERE id = ?;
+
+setScope:
+UPDATE team_member SET scope_languages = ?, scope_product_types = ? WHERE id = ?;
+
+setPin:
+UPDATE team_member SET pin_hash = ?, pin_salt = ?, pin_iterations = ?, failed_attempts = 0, last_failure_at_ms = NULL WHERE id = ?;
+
+recordFailure:
+UPDATE team_member SET failed_attempts = failed_attempts + 1, last_failure_at_ms = ? WHERE id = ?;
+
+resetFailures:
+UPDATE team_member SET failed_attempts = 0, last_failure_at_ms = NULL WHERE id = ?;
+
+overrides:
+SELECT * FROM permission_override;
+
+setOverride:
+INSERT INTO permission_override (subject, action, allowed) VALUES (?, ?, ?)
+ON CONFLICT(subject, action) DO UPDATE SET allowed = excluded.allowed;
+
+clearOverride:
+DELETE FROM permission_override WHERE subject = ? AND action = ?;

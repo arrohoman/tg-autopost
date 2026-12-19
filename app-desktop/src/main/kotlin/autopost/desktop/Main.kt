@@ -13,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,8 +27,12 @@ import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import autopost.core.domain.Action
 import autopost.core.domain.BuildProfile
 import autopost.core.domain.DryRunPolicy
+import autopost.core.domain.Person
+import autopost.core.domain.Role
+import autopost.core.domain.TeamPermissions
 import autopost.core.logging.LogChannel
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -106,15 +111,16 @@ private fun runPrimary(profile: BuildProfile, dryRunForced: Boolean, paths: AppP
     val services = (startup as? StartupResult.Ready)?.services
     services?.let { installCrashLogging(it) }
     val telegram = services?.let { TelegramService(profile, paths.telegram, it, appVersion()).also { t -> t.resumeSignedInAccounts() } }
-    val communities = if (services != null &&
-        telegram != null
-    ) {
-        CommunityService(services, telegram).also { it.watchReviewDates() }
+    val current = CurrentPerson()
+    val communities = if (services != null && telegram != null) {
+        CommunityService(services, telegram) { current.value }.also { it.watchReviewDates() }
     } else {
         null
     }
+    val approvals = services?.let { Approvals(it, telegram, paths.images) }
     try {
-        runApp(AppLaunch(profile, dryRunForced, startup, paths, telegram, communities), activations.asSharedFlow()) {
+        val parts = AppParts(telegram, communities, approvals, current)
+        runApp(AppLaunch(profile, dryRunForced, startup, paths, parts), activations.asSharedFlow()) {
             activations.tryEmit(Unit)
         }
     } finally {
@@ -138,11 +144,30 @@ private class AppLaunch(
     val dryRunForced: Boolean,
     val startup: StartupResult,
     val paths: AppPaths,
+    val parts: AppParts,
+) {
+    val telegram: TelegramService? get() = parts.telegram
+    val communities: CommunityService? get() = parts.communities
+    val approvals: Approvals? get() = parts.approvals
+    val current: CurrentPerson get() = parts.current
+}
+
+/** The services built once the database is open. */
+private class AppParts(
     val telegram: TelegramService?,
     val communities: CommunityService?,
+    val approvals: Approvals?,
+    val current: CurrentPerson,
 )
 
-private enum class HomeTab { ACCOUNTS, COMMUNITIES }
+/** The home tabs, each shown only to someone whose role allows its [action]. */
+private enum class HomeTab(val action: Action) {
+    QUEUE(Action.VIEW_QUEUE),
+    ACCOUNTS(Action.MANAGE_ACCOUNTS),
+    COMMUNITIES(Action.MANAGE_DESTINATIONS),
+    AUDIT(Action.VIEW_AUDIT),
+    SETTINGS(Action.EDIT_SETTINGS),
+}
 
 private fun runApp(launch: AppLaunch, activations: SharedFlow<Unit>, requestFocus: () -> Unit) {
     val profile = launch.profile
@@ -153,6 +178,7 @@ private fun runApp(launch: AppLaunch, activations: SharedFlow<Unit>, requestFocu
         val services = (startup as? StartupResult.Ready)?.services
         var locked by remember { mutableStateOf(services?.pinLock?.isPinSet() == true) }
         var pinSet by remember { mutableStateOf(services?.pinLock?.isPinSet() == true) }
+        var person by remember { mutableStateOf(Person.owner()) }
 
         Tray(
             icon = icon,
@@ -181,15 +207,18 @@ private fun runApp(launch: AppLaunch, activations: SharedFlow<Unit>, requestFocu
                 when {
                     startup is StartupResult.Failed -> StartupErrorScreen(startup.messageKey, launch.paths.logs.toString())
                     services == null -> Unit
-                    locked -> LockScreen(services.pinLock, services.io, onUnlocked = { locked = false })
+                    locked -> LockScreen(services, onUnlocked = {
+                        launch.current.value = it
+                        person = it
+                        locked = false
+                    })
                     else -> HomeScreen(
-                        profile = profile,
-                        dryRunForced = launch.dryRunForced,
+                        launch = launch,
                         services = services,
-                        telegram = launch.telegram,
-                        communities = launch.communities,
+                        person = person,
                         pinSet = pinSet,
                         onPinSaved = { pinSet = true },
+                        onLock = { locked = true },
                     )
                 }
             }
@@ -199,43 +228,55 @@ private fun runApp(launch: AppLaunch, activations: SharedFlow<Unit>, requestFocu
 
 @Composable
 private fun HomeScreen(
-    profile: BuildProfile,
-    dryRunForced: Boolean,
+    launch: AppLaunch,
     services: AppServices,
-    telegram: TelegramService?,
-    communities: CommunityService?,
+    person: Person,
     pinSet: Boolean,
     onPinSaved: () -> Unit,
+    onLock: () -> Unit,
 ) {
     var showPinDialog by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
-    var tab by remember { mutableStateOf(HomeTab.ACCOUNTS) }
+    var version by remember { mutableStateOf(0) }
+    val overrides = remember(person, version) { services.team.overrides() }
+    val tabs = HomeTab.entries.filter { TeamPermissions.allows(person, it.action, overrides) }
+    var tab by remember(person) { mutableStateOf(tabs.firstOrNull()) }
+    val telegram = launch.telegram
+    val communities = launch.communities
+    val approvals = launch.approvals
     Column(modifier = Modifier.fillMaxSize()) {
-        if (dryRunForced) DryRunBanner(profile)
+        if (launch.dryRunForced) DryRunBanner(launch.profile)
         Column(
             modifier = Modifier.padding(24.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(Strings["home.heading"], style = MaterialTheme.typography.headlineSmall)
-            Text(Strings["home.body"], style = MaterialTheme.typography.bodyLarge)
-            OutlinedButton(onClick = { showPinDialog = true }) {
-                Text(if (pinSet) Strings["pin.change"] else Strings["pin.set"])
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(Strings.format("home.signedInAs", person.name, Strings["role.${person.role.name}"]))
+                if (pinSet) TextButton(onClick = onLock) { Text(Strings["lock.now"]) }
+            }
+            if (person.role == Role.OWNER) {
+                OutlinedButton(onClick = { showPinDialog = true }) {
+                    Text(if (pinSet) Strings["pin.change"] else Strings["pin.set"])
+                }
             }
             notice?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-            if (telegram != null && communities != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HomeTab.entries.forEach { t ->
-                        if (t == tab) {
-                            Button(onClick = {}) { Text(Strings["tabs.${t.name.lowercase()}"]) }
-                        } else {
-                            OutlinedButton(onClick = { tab = t }) { Text(Strings["tabs.${t.name.lowercase()}"]) }
-                        }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                tabs.forEach { t ->
+                    if (t == tab) {
+                        Button(onClick = {}) { Text(Strings["tabs.${t.name.lowercase()}"]) }
+                    } else {
+                        OutlinedButton(onClick = { tab = t }) { Text(Strings["tabs.${t.name.lowercase()}"]) }
                     }
                 }
-                when (tab) {
-                    HomeTab.ACCOUNTS -> AccountsSection(telegram)
-                    HomeTab.COMMUNITIES -> CommunitiesSection(communities, telegram)
-                }
+            }
+            when (tab) {
+                HomeTab.QUEUE -> approvals?.let { QueueSection(it, services, person) }
+                HomeTab.ACCOUNTS -> telegram?.let { AccountsSection(it) }
+                HomeTab.COMMUNITIES -> if (telegram != null && communities != null) CommunitiesSection(communities, telegram)
+                HomeTab.AUDIT -> AuditSection(services, person)
+                HomeTab.SETTINGS -> SettingsSection(services, person, pinSet) { version++ }
+                null -> Text(Strings["home.nothing"])
             }
         }
     }

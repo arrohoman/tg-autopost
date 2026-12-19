@@ -1,0 +1,100 @@
+-- Ready posts: frozen words and template versions waiting for, or holding, a decision. Decision events for Phase 7.
+CREATE TABLE ready_post (
+    id INTEGER NOT NULL PRIMARY KEY,
+    product_id INTEGER NOT NULL REFERENCES product(id),
+    language TEXT NOT NULL,
+    post_text_id INTEGER NOT NULL REFERENCES post_text(id),
+    template_id TEXT,
+    template_version INTEGER,
+    layout_hash TEXT,
+    content_hash TEXT NOT NULL UNIQUE,
+    state TEXT NOT NULL CHECK (state IN ('WAITING', 'APPROVED', 'REJECTED', 'STALE')),
+    created_at_ms INTEGER NOT NULL,
+    decided_by TEXT,
+    decided_at_ms INTEGER
+);
+
+CREATE INDEX ready_post_by_product ON ready_post(product_id, language, state);
+
+CREATE TRIGGER ready_post_frozen BEFORE UPDATE OF product_id, language, post_text_id, template_id, template_version, layout_hash, content_hash, created_at_ms ON ready_post
+BEGIN
+    SELECT RAISE(ABORT, 'a ready post is frozen; make a new one instead');
+END;
+
+CREATE TRIGGER ready_post_first_decision BEFORE UPDATE OF state ON ready_post
+BEGIN
+    SELECT RAISE(ABORT, 'the first decision wins')
+    WHERE old.state = 'STALE' OR (old.state IN ('APPROVED', 'REJECTED') AND new.state <> 'STALE');
+END;
+
+CREATE TRIGGER ready_post_no_delete BEFORE DELETE ON ready_post
+BEGIN
+    SELECT RAISE(ABORT, 'ready posts are kept; they go stale instead');
+END;
+
+CREATE TABLE decision_event (
+    id INTEGER NOT NULL PRIMARY KEY,
+    at_ms INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('APPROVED', 'REJECTED', 'EDITED', 'REDRAFT_REQUESTED')),
+    ready_post_id INTEGER NOT NULL REFERENCES ready_post(id),
+    post_text_id INTEGER NOT NULL REFERENCES post_text(id),
+    product_id INTEGER NOT NULL REFERENCES product(id),
+    language TEXT NOT NULL,
+    template_id TEXT,
+    template_version INTEGER,
+    reason TEXT CHECK (reason IS NULL OR reason IN ('WRONG_LANGUAGE', 'WRONG_TONE', 'FALSE_CLAIM', 'WRONG_PRODUCT_DETAILS', 'TOO_LONG', 'BAD_IMAGE', 'OTHER')),
+    note TEXT NOT NULL DEFAULT '',
+    ai_text TEXT,
+    final_text TEXT
+);
+
+CREATE INDEX decision_event_by_post ON decision_event(ready_post_id);
+
+CREATE TRIGGER decision_event_no_update BEFORE UPDATE ON decision_event
+BEGIN
+    SELECT RAISE(ABORT, 'decision events are append-only');
+END;
+
+CREATE TRIGGER decision_event_no_delete BEFORE DELETE ON decision_event
+BEGIN
+    SELECT RAISE(ABORT, 'decision events are append-only');
+END;
+
+insertPost:
+INSERT INTO ready_post (product_id, language, post_text_id, template_id, template_version, layout_hash, content_hash, state, created_at_ms)
+VALUES (?, ?, ?, ?, ?, ?, ?, 'WAITING', ?);
+
+lastInsertedId:
+SELECT last_insert_rowid();
+
+byId:
+SELECT * FROM ready_post WHERE id = ?;
+
+byHash:
+SELECT * FROM ready_post WHERE content_hash = ?;
+
+live:
+SELECT * FROM ready_post WHERE state IN ('WAITING', 'APPROVED') ORDER BY id;
+
+waiting:
+SELECT * FROM ready_post WHERE state = 'WAITING' ORDER BY product_id, language, id;
+
+forProduct:
+SELECT * FROM ready_post WHERE product_id = ? ORDER BY language, id;
+
+setDecision:
+UPDATE ready_post SET state = ?, decided_by = ?, decided_at_ms = ? WHERE id = ?;
+
+markStale:
+UPDATE ready_post SET state = 'STALE' WHERE id = ?;
+
+addEvent:
+INSERT INTO decision_event (at_ms, actor, kind, ready_post_id, post_text_id, product_id, language, template_id, template_version, reason, note, ai_text, final_text)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+
+eventsFor:
+SELECT * FROM decision_event WHERE ready_post_id = ? ORDER BY id;
+
+eventCount:
+SELECT COUNT(*) FROM decision_event;

@@ -14,6 +14,7 @@ import autopost.core.domain.HealthEventType
 import autopost.core.domain.Outcome
 import autopost.core.domain.PauseReason
 import autopost.core.domain.PauseTransitions
+import autopost.core.domain.PreviewRules
 import autopost.core.domain.SignInStep
 import autopost.core.domain.TelegramEnvironment
 import autopost.core.domain.flatMap
@@ -63,6 +64,7 @@ sealed interface SignInStartProblem {
  * The app's Telegram side: one TDLib client per account, each with its own folder and DPAPI-protected
  * database key. Dev builds always use Telegram's test DC (guardrail 12).
  */
+@Suppress("TooManyFunctions") // One function per action on an account or its session.
 class TelegramService(
     private val profile: BuildProfile,
     private val telegramRoot: Path,
@@ -144,6 +146,9 @@ class TelegramService(
     suspend fun removeAllAccounts(allowWithoutLogout: Boolean): Map<Long, RemoveResult> = remover.removeAll(allowWithoutLogout)
 
     /** The account's live, signed-in session, if it has one. Never starts a client. */
+    /** The strictest caption limit TDLib reported for any open account, or Telegram's usual limit when none has. */
+    fun captionLimit(): Int = sessions.values.mapNotNull { it.captionLimit.value }.minOrNull() ?: PreviewRules.TELEGRAM_CAPTION_LIMIT
+
     fun readySession(accountId: Long): TelegramSignIn? =
         sessions[accountId]?.takeUnless { it.disposed }?.takeIf { it.view.value.state.step == SignInStep.READY }
 
@@ -263,7 +268,8 @@ class TelegramService(
     }
 
     private companion object {
-        const val LOCAL_USER = "local-user"
+        // Accounts are the owner's alone (MANAGE_ACCOUNTS is owner-only, Sprint 8).
+        const val LOCAL_USER = "owner"
     }
 }
 

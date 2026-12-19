@@ -2,14 +2,20 @@ package autopost.desktop
 
 import autopost.core.data.AccountHealthRepository
 import autopost.core.data.AccountRepository
+import autopost.core.data.AppSettingsStore
 import autopost.core.data.AuditLog
 import autopost.core.data.DatabaseError
 import autopost.core.data.DatabaseFiles
 import autopost.core.data.DestinationRepository
 import autopost.core.data.EncryptedDatabase
+import autopost.core.data.ImageRepository
 import autopost.core.data.OpenDatabase
 import autopost.core.data.PinLock
+import autopost.core.data.PostTextRepository
+import autopost.core.data.ProductRepository
+import autopost.core.data.ReadyPostRepository
 import autopost.core.data.SettingsRepository
+import autopost.core.data.TeamRepository
 import autopost.core.domain.Outcome
 import autopost.core.logging.LogChannel
 import autopost.core.logging.Logger
@@ -51,6 +57,12 @@ class AppServices(
     val health: AccountHealthRepository = AccountHealthRepository(db.database, accounts, clock, audit)
     val destinations: DestinationRepository = DestinationRepository(db.database, clock, audit)
     val settings: SettingsRepository = SettingsRepository(db.database, clock, audit)
+    val appSettings: AppSettingsStore = AppSettingsStore(db.database, settings)
+    val team: TeamRepository = TeamRepository(db.database, clock, audit, ownerPinSet = { pinLock.isPinSet() })
+    val products: ProductRepository = ProductRepository(db.database, clock, audit) { appSettings.read().priceJumpPercent }
+    val texts: PostTextRepository = PostTextRepository(db.database, clock, audit)
+    val images: ImageRepository = ImageRepository(db.database, clock, audit)
+    val readyPosts: ReadyPostRepository = ReadyPostRepository(db.database, clock, audit, texts)
 
     /** For work that outlives a screen, such as TDLib sessions. Cancelled on close. */
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + io)
@@ -79,6 +91,7 @@ class AppPaths(val base: Path) {
     val logs: Path = base.resolve("logs")
     val secrets: Path = base.resolve("secrets")
     val telegram: Path = base.resolve("telegram")
+    val images: Path = base.resolve("images")
     val database: DatabaseFiles = DatabaseFiles(base.resolve("data").resolve("autopost.db"), base.resolve("backups"))
 }
 

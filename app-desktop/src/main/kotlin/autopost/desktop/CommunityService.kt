@@ -5,15 +5,18 @@ import autopost.core.data.DestinationView
 import autopost.core.data.NewDestinationDefaults
 import autopost.core.data.PermissionSaveError
 import autopost.core.data.SyncReport
+import autopost.core.domain.Action
+import autopost.core.domain.ApprovalMode
 import autopost.core.domain.CommunityKind
 import autopost.core.domain.CommunityStage
-import autopost.core.domain.Defaults
 import autopost.core.domain.DestinationResume
 import autopost.core.domain.Outcome
 import autopost.core.domain.PermissionRecord
+import autopost.core.domain.Person
 import autopost.core.domain.RuleSet
 import autopost.core.domain.RulesToSave
 import autopost.core.domain.StageMove
+import autopost.core.domain.TeamPermissions
 import autopost.telegram.ChatsError
 import autopost.telegram.joinedChats
 import kotlinx.coroutines.delay
@@ -40,7 +43,12 @@ sealed interface RefreshProblem {
  * stages, pauses and rules, and pauses every destination whose permission review date has passed.
  */
 @Suppress("TooManyFunctions") // One function per action the screen offers.
-class CommunityService(private val services: AppServices, private val telegram: TelegramService) {
+class CommunityService(
+    private val services: AppServices,
+    private val telegram: TelegramService,
+    /** The person using the app now: every change is logged under them (Sprint 8). */
+    private val person: () -> Person = { Person.owner() },
+) {
     private val repo = services.destinations
     private val log = services.logs.logger(autopost.core.logging.LogChannel.APP, "communities")
     private val _destinations = MutableStateFlow(repo.list())
@@ -59,8 +67,8 @@ class CommunityService(private val services: AppServices, private val telegram: 
                     accountId,
                     read.value.chats,
                     read.value.complete,
-                    NewDestinationDefaults(Defaults.NEW_DESTINATION_RULES, defaultZone()),
-                    LOCAL_USER,
+                    NewDestinationDefaults(services.appSettings.read().newDestinationRules, defaultZone()),
+                    actor(),
                 )
                 refreshList()
                 Outcome.Ok(report)
@@ -83,30 +91,46 @@ class CommunityService(private val services: AppServices, private val telegram: 
     }
 
     fun recordPermission(id: Long, record: PermissionRecord): Outcome<Unit, PermissionSaveError> =
-        repo.recordPermission(id, record, LOCAL_USER).also { refreshList() }
+        repo.recordPermission(id, record, actor()).also { refreshList() }
 
     fun latestPermission(id: Long): PermissionRecord? = repo.latestPermission(id)
 
-    fun setStage(id: Long, stage: CommunityStage): StageMove = repo.setStage(id, stage, LOCAL_USER).also { refreshList() }
+    fun setStage(id: Long, stage: CommunityStage): StageMove = repo.setStage(id, stage, actor()).also { refreshList() }
 
-    fun pause(id: Long) = repo.pause(id, LOCAL_USER).also { refreshList() }
+    fun pause(id: Long) = repo.pause(id, actor()).also { refreshList() }
 
-    fun resume(id: Long): DestinationResume = repo.resume(id, LOCAL_USER).also { refreshList() }
+    fun resume(id: Long): DestinationResume = repo.resume(id, actor()).also { refreshList() }
 
     fun rules(id: Long): DestinationRulesView? = repo.rules(id)
 
-    fun saveRules(id: Long, own: RuleSet): RulesToSave? = repo.saveOwnRules(id, own, LOCAL_USER).also { refreshList() }
+    /** Auto-approve is the owner's alone, per destination (guardrail 8): anyone else gets null and nothing is saved. */
+    fun saveRules(id: Long, own: RuleSet): RulesToSave? {
+        if (!mayUse(own)) return null
+        return repo.saveOwnRules(id, own, actor()).also { refreshList() }
+    }
 
     fun presets(): Map<String, RuleSet> = repo.presets()
 
-    fun savePreset(name: String, rules: RuleSet): RulesToSave = repo.savePreset(name, rules, LOCAL_USER)
+    fun savePreset(name: String, rules: RuleSet): RulesToSave? = if (mayUse(rules)) repo.savePreset(name, rules, actor()) else null
 
-    fun usePreset(id: Long, name: String?, clearOwn: Boolean) = repo.usePreset(id, name, clearOwn, LOCAL_USER).also { refreshList() }
+    fun usePreset(id: Long, name: String?, clearOwn: Boolean): Boolean {
+        val preset = name?.let { presets()[it] } ?: RuleSet()
+        if (!mayUse(preset)) return false
+        repo.usePreset(id, name, clearOwn, actor())
+        refreshList()
+        return true
+    }
+
+    /** Only someone who may turn on auto-approve can save rules that ask for it. */
+    fun mayUse(rules: RuleSet): Boolean = rules.approvalMode != ApprovalMode.AUTO_FROM_TEMPLATES ||
+        TeamPermissions.allows(person(), Action.AUTO_APPROVE, services.team.overrides())
+
+    private fun actor(): String = person().id
 
     /** False when [zone] is not a time zone name such as Asia/Dhaka. */
     fun setTimeZone(id: Long, zone: String): Boolean {
         val parsed = parseZone(zone) ?: return false
-        repo.setTimeZone(id, parsed, LOCAL_USER)
+        repo.setTimeZone(id, parsed, actor())
         refreshList()
         return true
     }
@@ -139,7 +163,6 @@ class CommunityService(private val services: AppServices, private val telegram: 
     }
 
     private companion object {
-        const val LOCAL_USER = "local-user"
         const val ZONE_SETTING = "defaults.time_zone"
         const val REVIEW_CHECK_MS = 60L * 60 * 1000
     }

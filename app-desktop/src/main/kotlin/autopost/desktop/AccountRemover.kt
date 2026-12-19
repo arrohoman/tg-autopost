@@ -174,7 +174,7 @@ internal class AccountRemover(
     private suspend fun closeClient(accountId: Long): Boolean = sessions.live(accountId)?.close(waitMs) ?: true
 
     private companion object {
-        const val LOCAL_USER = "local-user"
+        const val LOCAL_USER = "owner"
         const val REMOVED = "REMOVED"
         const val NEW = "NEW"
         val OVER_STATUSES = setOf(

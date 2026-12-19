@@ -2,6 +2,7 @@ package autopost.core.data
 
 import autopost.core.data.db.AutopostDatabase
 import autopost.core.domain.CheckResult
+import autopost.core.domain.Defaults
 import autopost.core.domain.FailedCheckAlerts
 import autopost.core.domain.Money
 import autopost.core.domain.Outcome
@@ -29,7 +30,13 @@ private fun CatalogProduct.snapshot() = Snapshot(price, inStock, state, contentH
  * Products and their history. Every change that the owner could ask "why" about adds a history row in the same
  * transaction. Price changes and stock changes add history only; they never touch the content hash.
  */
-class ProductRepository(private val db: AutopostDatabase, private val clock: Clock, private val audit: AuditLog) {
+class ProductRepository(
+    private val db: AutopostDatabase,
+    private val clock: Clock,
+    private val audit: AuditLog,
+    /** The owner's price-jump threshold from Settings (Sprint 8), read at each check. */
+    private val priceJumpPercent: () -> Int = { Defaults.PRICE_JUMP_PERCENT },
+) {
     private val q get() = db.productQueries
 
     fun product(id: Long): CatalogProduct? = DbLock.run { q.productById(id).executeAsOneOrNull()?.toProduct() }
@@ -170,7 +177,7 @@ class ProductRepository(private val db: AutopostDatabase, private val clock: Clo
                 if (pending != null) release(row, now, "the page shows the confirmed price again")
                 PriceOutcome(confirmed, changed = false, held = false)
             }
-            PriceRules.holds(confirmed, seen) -> {
+            PriceRules.holds(confirmed, seen, priceJumpPercent()) -> {
                 if (seen != pending) {
                     q.setPending(seen.minor, seen.currency, now, now, row.id)
                     record(row.id, HistoryKind.PRICE_HELD, row.snapshot().copy(price = seen), "was ${confirmed?.show()}")

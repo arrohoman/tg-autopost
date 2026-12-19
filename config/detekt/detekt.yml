@@ -47,6 +47,10 @@ complexity:
     ignoreAnnotated: ['Composable']
   LongParameterList:
     ignoreAnnotated: ['Composable']
+  # Screens branch on what a person's role lets them see. The rules themselves live in core/domain and pipeline, where
+  # this limit still applies.
+  CyclomaticComplexMethod:
+    ignoreAnnotated: ['Composable']
 
 coroutines:
   RedundantSuspendModifier:

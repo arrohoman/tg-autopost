@@ -26,7 +26,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import autopost.core.data.PinLock
 import autopost.core.data.SetPinResult
+import autopost.core.data.TeamMember
 import autopost.core.data.UnlockResult
+import autopost.core.domain.Person
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -34,9 +36,14 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-/** Shown at start (when a PIN is set) and after Lock now. */
+/**
+ * Shown at start (when a PIN is set) and after Lock now. Each person picks their name and types their own PIN, so the
+ * app opens as that person and logs what they do under their name (PLAN.md Sprint 8).
+ */
 @Composable
-fun LockScreen(pinLock: PinLock, io: CoroutineDispatcher, onUnlocked: () -> Unit) {
+fun LockScreen(services: AppServices, onUnlocked: (Person) -> Unit) {
+    val members = remember { services.team.canUnlock() }
+    var who by remember { mutableStateOf<TeamMember?>(null) }
     var pin by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -46,13 +53,26 @@ fun LockScreen(pinLock: PinLock, io: CoroutineDispatcher, onUnlocked: () -> Unit
         if (busy || pin.isEmpty()) return
         busy = true
         val attempt = pin.toCharArray()
+        val member = who
         pin = ""
         scope.launch {
             // PIN hashing is deliberately slow; keep it off the UI thread.
-            val result = withContext(io) { pinLock.unlock(attempt).also { attempt.fill(' ') } }
+            val result = withContext(services.io) {
+                (
+                    if (member ==
+                        null
+                    ) {
+                        services.pinLock.unlock(attempt)
+                    } else {
+                        services.team.unlock(member.id, attempt)
+                    }
+                    ).also { attempt.fill(' ') }
+            }
             busy = false
             when (result) {
-                UnlockResult.Unlocked, UnlockResult.NoPinSet -> onUnlocked()
+                UnlockResult.Unlocked -> onUnlocked(member?.asPerson() ?: Person.owner())
+                // No owner PIN means the owner is the only person; a member without one cannot open the app.
+                UnlockResult.NoPinSet -> if (member == null) onUnlocked(Person.owner()) else message = Strings["lock.memberUnavailable"]
                 is UnlockResult.WrongPin -> message = wrongPinMessage(result.triesBeforeWait)
                 is UnlockResult.MustWait -> message = Strings.format("lock.wait", localTime(result.until))
             }
@@ -60,8 +80,15 @@ fun LockScreen(pinLock: PinLock, io: CoroutineDispatcher, onUnlocked: () -> Unit
     }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.width(320.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.width(360.dp)) {
             Text(Strings["lock.title"], style = MaterialTheme.typography.headlineSmall)
+            if (members.isNotEmpty()) {
+                Text(Strings["lock.who"])
+                Choice(Strings["lock.owner"], who == null) { who = null }
+                members.forEach { m ->
+                    Choice(Strings.format("lock.member", m.name, Strings["role.${m.role.name}"]), who?.id == m.id) { who = m }
+                }
+            }
             Text(Strings["lock.prompt"])
             PinField(Strings["lock.pin"], pin, onChange = { pin = it }, onDone = ::submit)
             Button(onClick = ::submit, enabled = !busy && pin.isNotEmpty()) {
@@ -136,7 +163,7 @@ fun StartupErrorScreen(messageKey: String, logsDir: String) {
 }
 
 @Composable
-private fun PinField(label: String, value: String, onChange: (String) -> Unit, onDone: () -> Unit) {
+internal fun PinField(label: String, value: String, onChange: (String) -> Unit, onDone: () -> Unit) {
     OutlinedTextField(
         value = value,
         onValueChange = { text -> onChange(text.filter { it.isDigit() }.take(MAX_PIN_INPUT)) },

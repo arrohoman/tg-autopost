@@ -26,3 +26,6 @@ SELECT * FROM audit_log ORDER BY id DESC LIMIT ?;
 
 count:
 SELECT count(*) FROM audit_log;
+
+allOldestFirst:
+SELECT * FROM audit_log ORDER BY id;

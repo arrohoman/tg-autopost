@@ -45,8 +45,8 @@ class MigrationTest {
         db.use {
             val report = checkNotNull(it.migration)
             assertEquals(1L, report.from)
-            assertEquals(7L, report.to)
-            assertEquals(7L, EncryptedDatabase.userVersion(it.driver))
+            assertEquals(8L, report.to)
+            assertEquals(8L, EncryptedDatabase.userVersion(it.driver))
             assertEquals(listOf("v1.row"), AuditLog(it.database, clock).recent().map { e -> e.action })
             assertEquals("5", it.database.settingsQueries.get("join.daily_limit").executeAsOne())
             assertFalse(PinLock(it.database, clock, AuditLog(it.database, clock), iterations = 1_000).isPinSet())
@@ -85,7 +85,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(2L, report.from)
-            assertEquals(7L, report.to)
+            assertEquals(8L, report.to)
             assertEquals("autopost-v2-20261218T100000Z.db", report.backup.fileName.toString())
             assertEquals(listOf("Old account"), db.database.accountQueries.selectActive().executeAsList().map { it.label })
             assertEquals(
@@ -117,7 +117,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(4L, report.from)
-            assertEquals(7L, report.to)
+            assertEquals(8L, report.to)
             assertEquals("autopost-v4-20261218T100000Z.db", report.backup.fileName.toString())
             assertEquals(listOf("Old account"), db.database.accountQueries.selectActive().executeAsList().map { it.label })
             assertEquals(emptyList(), db.database.productQueries.allSources().executeAsList())
@@ -142,10 +142,31 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(5L, report.from)
-            assertEquals(7L, report.to)
+            assertEquals(8L, report.to)
             assertEquals("autopost-v5-20261218T100000Z.db", report.backup.fileName.toString())
             assertEquals(1, db.database.productQueries.allSources().executeAsList().size)
             assertEquals(null, db.database.imageQueries.latestTemplate("any").executeAsOneOrNull())
+        }
+    }
+
+    @Test
+    fun `v7 to v8 keeps team members and post texts, adds PIN columns, ready posts and decision events`() {
+        val f = files(dir)
+        val key = newKey()
+        makeOld(f, key, version = 7)
+        EncryptedDatabase.connect(f.database, key).also {
+            it.execute(null, "INSERT INTO team_member (display_name, role, created_at_ms) VALUES ('Rina', 'STAFF', 1)", 0)
+            it.close()
+        }
+        openOk(f, key, clock).use { db ->
+            val report = checkNotNull(db.migration)
+            assertEquals(7L, report.from)
+            assertEquals(8L, report.to)
+            val member = db.database.teamMemberQueries.all().executeAsList().single()
+            assertEquals("Rina", member.display_name)
+            assertEquals(null, member.pin_hash, "nobody gets a PIN they did not type")
+            assertEquals(0L, member.failed_attempts)
+            assertEquals(0L, db.database.readyPostQueries.eventCount().executeAsOne())
         }
     }
 
@@ -164,12 +185,18 @@ class MigrationTest {
         makeOld(migratedFromV5, key, version = 5)
         val migratedFromV6 = files(dir.resolve("m6"))
         makeOld(migratedFromV6, key, version = 6)
+        val migratedFromV7 = files(dir.resolve("m7"))
+        makeOld(migratedFromV7, key, version = 7)
         val fresh = files(dir.resolve("f"))
 
         fun schemaOf(f: DatabaseFiles): List<String> = openOk(f, key, clock).use { db ->
             db.driver.queryStrings("SELECT type || ' ' || name || ' ' || sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name")
                 // Comments are not schema: a fresh database keeps the ones inside a CREATE TABLE, a migrated one may not.
-                .map { it.replace(Regex("--[^\\n]*"), " ").replace(Regex("\\s+"), " ").trim() }
+                .map {
+                    it.replace(Regex("--[^\\n]*"), " ").replace(Regex("\\s+"), " ")
+                        // ALTER TABLE ADD COLUMN writes "x , y)" where a new table has "x, y )": the same schema.
+                        .replace(Regex(" ?([,()]) ?"), "$1").trim()
+                }
         }
         val expected = schemaOf(fresh)
         assertEquals(expected, schemaOf(migrated))
@@ -178,5 +205,6 @@ class MigrationTest {
         assertEquals(expected, schemaOf(migratedFromV4))
         assertEquals(expected, schemaOf(migratedFromV5))
         assertEquals(expected, schemaOf(migratedFromV6))
+        assertEquals(expected, schemaOf(migratedFromV7))
     }
 }
