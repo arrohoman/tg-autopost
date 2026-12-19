@@ -42,6 +42,16 @@ sealed interface RefreshProblem {
  * The Communities screen's side: reads an account's groups on one press, keeps destinations, permission records,
  * stages, pauses and rules, and pauses every destination whose permission review date has passed.
  */
+/** What saving a destination's rules did. */
+sealed interface RulesSave {
+    data class Saved(val saved: RulesToSave) : RulesSave
+
+    /** The rules ask to turn on auto-approve, which only the owner can do. Nothing was saved. */
+    data object AutoApproveOwnerOnly : RulesSave
+
+    data object NotFound : RulesSave
+}
+
 @Suppress("TooManyFunctions") // One function per action the screen offers.
 class CommunityService(
     private val services: AppServices,
@@ -104,9 +114,16 @@ class CommunityService(
     fun rules(id: Long): DestinationRulesView? = repo.rules(id)
 
     /** Auto-approve is the owner's alone, per destination (guardrail 8): anyone else gets null and nothing is saved. */
-    fun saveRules(id: Long, own: RuleSet): RulesToSave? {
-        if (!mayUse(own)) return null
-        return repo.saveOwnRules(id, own, actor()).also { refreshList() }
+    /**
+     * Saves a destination's own rules. Turning on auto-approve is the owner's alone (guardrail 8); anyone allowed to manage
+     * destinations may still change other rules where the owner already turned it on.
+     */
+    fun saveRules(id: Long, own: RuleSet): RulesSave {
+        val current = repo.rules(id) ?: return RulesSave.NotFound
+        if (!mayUse(own) && current.own.approvalMode != ApprovalMode.AUTO_FROM_TEMPLATES) return RulesSave.AutoApproveOwnerOnly
+        val saved = repo.saveOwnRules(id, own, actor()) ?: return RulesSave.NotFound
+        refreshList()
+        return RulesSave.Saved(saved)
     }
 
     fun presets(): Map<String, RuleSet> = repo.presets()

@@ -6,6 +6,7 @@ import autopost.core.data.AuditLog
 import autopost.core.data.BotPairing
 import autopost.core.data.BotPreview
 import autopost.core.data.BotRepository
+import autopost.core.data.CatalogProduct
 import autopost.core.data.DestinationRepository
 import autopost.core.data.ProductRepository
 import autopost.core.data.ReadyPostRepository
@@ -26,6 +27,7 @@ import autopost.core.domain.Role
 import autopost.core.domain.TeamPermissions
 import autopost.pipeline.ReadyError
 import autopost.pipeline.ReadyPostService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,13 +85,15 @@ sealed interface BotStatus {
  */
 @Suppress("TooManyFunctions") // One function per command, button and alert.
 class ApprovalBot(
-    private val api: BotApi,
+    rawApi: BotApi,
     private val stores: BotStores,
     private val queue: ReadyPostService,
     private val codes: PairingCodes,
     private val clock: Clock,
     private val log: (String) -> Unit = {},
 ) {
+    /** Every call goes through one pace: after Telegram asks for a wait, nothing is sent until it is over (guardrail 3). */
+    private val api = PacedBotApi(rawApi, clock)
     private val bot = stores.bot
     private val team = stores.team
     private val _status = MutableStateFlow<BotStatus>(BotStatus.Off)
@@ -103,28 +107,55 @@ class ApprovalBot(
     /** A code for [personId] to send to the bot within 10 minutes. Only the owner makes codes (Settings). */
     fun pairingCode(personId: String): String = codes.issue(personId, clock.instant())
 
-    /** Polls, handles each update and runs the alerts once a minute, until the coroutine is cancelled. */
+    /** Forgets anything in progress for a Telegram user, for example when the owner unpairs them in Settings. */
+    fun forget(telegramUserId: Long) {
+        edits.remove(telegramUserId)
+    }
+
+    /**
+     * Polls, handles each update and runs the alerts once a minute, until the coroutine is cancelled. Messages that
+     * arrived before the bot started are skipped (old pairing tries must not count against new codes); button presses
+     * from then are still handled, and each is checked as usual.
+     */
     suspend fun run() {
         var offset = 0L
+        var started = false
         var lastRound = Instant.EPOCH
         while (currentCoroutineContext().isActive) {
-            offset = pollOnce(offset)
+            offset = guarded(offset) { pollOnce(offset, backlog = !started) }
+            started = true
             if (Duration.between(lastRound, clock.instant()) >= ROUND) {
                 lastRound = clock.instant()
-                round()
+                guarded(Unit) { round() }
             }
         }
     }
 
+    /**
+     * One step of the loop. Nothing it throws stops the bot: the error is logged by kind only (never its message, which
+     * could hold an address with the token), shown as a problem in Settings, and the bot waits and goes on.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun <T> guarded(fallback: T, step: suspend () -> T): T = try {
+        step()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        log("Bot step failed: ${e::class.simpleName}")
+        _status.value = BotStatus.Problem(e::class.simpleName.orEmpty())
+        delay(PROBLEM_WAIT_MS)
+        fallback
+    }
+
     /** One long poll; returns the next offset. */
-    private suspend fun pollOnce(offset: Long): Long {
+    private suspend fun pollOnce(offset: Long, backlog: Boolean): Long {
         var next = offset
-        when (val r = api.updates(offset, POLL_SECONDS)) {
+        when (val r = api.updates(offset, if (backlog) 0 else POLL_SECONDS)) {
             is Outcome.Ok -> {
                 if (_status.value !is BotStatus.Running) (api.me() as? Outcome.Ok)?.let { _status.value = BotStatus.Running(it.value) }
                 for (u in r.value) {
                     next = maxOf(next, u.updateId + 1)
-                    handleSafely(u)
+                    if (!backlog || u.message == null) handleSafely(u)
                 }
             }
             is Outcome.Err -> waitAfter(r.error)
@@ -151,7 +182,7 @@ class ApprovalBot(
 
     private suspend fun waitAfter(error: BotError) {
         when (error) {
-            is BotError.TooFast -> delay(error.retryAfterSeconds * MS) // Telegram's wait, in full (guardrail 3).
+            is BotError.TooFast -> delay(maxOf(1, error.retryAfterSeconds) * MS) // Telegram's wait, in full (guardrail 3).
             BotError.Unauthorized, BotError.NoToken -> {
                 _status.value = BotStatus.BadToken
                 delay(BAD_TOKEN_WAIT_MS)
@@ -207,7 +238,7 @@ class ApprovalBot(
     }
 
     private suspend fun pairWith(code: String, userId: Long, chatId: Long) {
-        val personId = codes.redeem(code, clock.instant()) ?: return
+        val personId = codes.redeem(code, userId, clock.instant()) ?: return
         val person = person(personId) ?: return
         bot.pair(personId, userId, chatId, actor = personId)
         api.sendText(chatId, BotStrings.format("paired", person.name))
@@ -218,8 +249,15 @@ class ApprovalBot(
         when (command) {
             is BotCommand.Pair -> reply(pairing, BotStrings["alreadyPaired"])
             BotCommand.Queue -> {
-                val sent = sendWaitingPreviews(only = pairing, force = true)
-                if (sent == 0) reply(pairing, BotStrings["queue.empty"])
+                // Previews already sent are not sent again; the answer is about the queue, not about this send.
+                if (queue.queue(
+                        person,
+                    ).isEmpty()
+                ) {
+                    reply(pairing, BotStrings["queue.empty"])
+                } else {
+                    sendWaitingPreviews(only = pairing, force = true)
+                }
             }
             BotCommand.PauseAll -> pauseAll(pairing, person)
             BotCommand.Summary -> if (person.role == Role.OWNER) sendSummary(pairing) else reply(pairing, BotStrings["ownerOnly"])
@@ -270,6 +308,8 @@ class ApprovalBot(
     private suspend fun handlePress(p: BotPress) {
         if (p.from.isBot) return
         val (pairing, person) = personOf(p.from.id) ?: return
+        // Buttons work only in the person's own chat with the bot, never in a group.
+        if (p.chatId != pairing.chatId) return
         when (val button = p.data?.let(BotButton::parse)) {
             null -> api.answer(p.id, BotStrings["unknownButton"])
             is BotButton.Approve -> onPost(p, button.postId, button.hash) { api.answer(p.id, describe(queue.approve(it, person))) }
@@ -294,17 +334,28 @@ class ApprovalBot(
                     api.answer(p.id, BotStrings["notAllowed"])
                 }
             }
-            is BotButton.KeepPosting -> onProduct(p, person, button.productId, Action.PAUSE) {
+            is BotButton.KeepPosting, is BotButton.PauseProduct, is BotButton.ArchiveProduct -> handleProductButton(p, person, button)
+        }
+    }
+
+    private suspend fun handleProductButton(p: BotPress, person: Person, button: BotButton) {
+        when (button) {
+            is BotButton.KeepPosting -> onProduct(p, person, ProductPress(button.productId, button.day, Action.PAUSE)) {
                 stores.audit.append(person.id, "product.kept_posting", "product:$it")
                 BotStrings["product.kept"]
             }
-            is BotButton.PauseProduct -> onProduct(p, person, button.productId, Action.PAUSE) {
+            is BotButton.PauseProduct -> onProduct(p, person, ProductPress(button.productId, button.day, Action.PAUSE)) {
                 stores.products.pausePosting(it, person.id)
+                // Its waiting and approved posts go at once, not at the next refresh.
+                queue.refreshProduct(it, person.id)
                 BotStrings["product.paused"]
             }
-            is BotButton.ArchiveProduct -> onProduct(p, person, button.productId, Action.MANAGE_PRODUCTS) {
-                if (stores.products.archive(it, person.id)) BotStrings["product.archived"] else BotStrings["stale"]
+            is BotButton.ArchiveProduct -> onProduct(p, person, ProductPress(button.productId, button.day, Action.MANAGE_PRODUCTS)) {
+                val archived = stores.products.archive(it, person.id)
+                if (archived) queue.refreshProduct(it, person.id)
+                if (archived) BotStrings["product.archived"] else BotStrings["stale"]
             }
+            else -> Unit
         }
     }
 
@@ -320,12 +371,21 @@ class ApprovalBot(
         clearDecided()
     }
 
-    private suspend fun onProduct(p: BotPress, person: Person, productId: Long, action: Action, act: (Long) -> String) {
+    private class ProductPress(val productId: Long, val day: Long, val action: Action)
+
+    /** A product button works for those allowed, within their product types, and only for a few days after the alert. */
+    private suspend fun onProduct(p: BotPress, person: Person, press: ProductPress, act: (Long) -> String) {
+        val product = stores.products.product(press.productId)
+        val today = clock.instant().atZone(ZoneOffset.UTC).toLocalDate().toEpochDay()
         when {
-            stores.products.product(productId) == null -> api.answer(p.id, BotStrings["stale"])
-            !can(person, action) -> api.answer(p.id, BotStrings["notAllowed"])
+            product == null || today - press.day > BotButton.PRODUCT_BUTTON_DAYS || press.day > today -> {
+                api.answer(p.id, BotStrings["stale"])
+                clearKeys(p)
+            }
+            !can(person, press.action) -> api.answer(p.id, BotStrings["notAllowed"])
+            !person.scope.coversProduct(product.productType) -> api.answer(p.id, BotStrings["refusal.OUT_OF_SCOPE"])
             else -> {
-                api.answer(p.id, act(productId))
+                api.answer(p.id, act(press.productId))
                 clearKeys(p)
             }
         }
@@ -356,12 +416,13 @@ class ApprovalBot(
         return sent
     }
 
+    /**
+     * The post as it would go out (the real photo with its caption, or the text), with the buttons, then the details. The
+     * preview is recorded as soon as the first message is sent, so a failure on the details never sends the post twice.
+     */
     private suspend fun sendPreview(pairing: BotPairing, person: Person, postId: Long): Boolean {
         val preview = (queue.preview(postId, person) as? Outcome.Ok)?.value ?: return true
         val telegram = BotTexts.telegramText(preview)
-        val first =
-            preview.image?.let { api.sendPhoto(pairing.chatId, it, BotTexts.caption(telegram)) } ?: api.sendText(pairing.chatId, telegram)
-        if (first is Outcome.Err) return keepGoing(first.error)
         val keys = BotKeys.forPost(
             preview.post.id,
             BotButton.hashOf(preview.post.contentHash),
@@ -369,46 +430,67 @@ class ApprovalBot(
             can(person, Action.REJECT),
             can(person, Action.EDIT),
         )
-        return when (val details = api.sendText(pairing.chatId, BotTexts.details(preview), keys)) {
+        val image = preview.image?.takeIf { it.toFile().isFile }
+        val first =
+            image?.let { api.sendPhoto(pairing.chatId, it, BotTexts.caption(telegram), keys) }
+                ?: api.sendText(pairing.chatId, telegram, keys)
+        return when (first) {
+            is Outcome.Err -> keepGoing(first.error)
             is Outcome.Ok -> {
-                bot.addPreview(BotPreview(postId, pairing.telegramUserId, pairing.chatId, details.value))
+                bot.addPreview(BotPreview(postId, pairing.telegramUserId, pairing.chatId, first.value))
+                // The details are a help; if they fail the post and its buttons are already there.
+                api.sendText(pairing.chatId, BotTexts.details(preview))
                 true
             }
-            is Outcome.Err -> keepGoing(details.error)
         }
     }
 
     /** Takes the buttons off every preview whose post was decided or replaced. */
     suspend fun clearDecided() {
-        for (p in bot.previews()) {
-            val post = stores.posts.byId(p.readyPostId)
-            if (post == null || post.state != ReadyPostState.WAITING) {
-                api.setKeys(p.chatId, p.messageId, emptyList())
-                bot.removePreview(p.readyPostId, p.telegramUserId)
+        val decided = bot.previews().filter { p -> stores.posts.byId(p.readyPostId)?.state != ReadyPostState.WAITING }
+        for (p in decided) {
+            val done = when (val r = api.setKeys(p.chatId, p.messageId, emptyList())) {
+                is Outcome.Ok -> true
+                // A message deleted or a person who blocked the bot: nothing more can be done for it.
+                is Outcome.Err -> keepGoing(r.error).also { goOn -> if (!goOn) return }
             }
+            // The record stays until the buttons are really gone, so the next round tries again.
+            if (done) bot.removePreview(p.readyPostId, p.telegramUserId)
         }
     }
 
-    /** Once a day per product: checks failed for 24 hours. Keep posting, Pause or Archive, for those allowed. */
+    /**
+     * Once a day per product: checks failed for 24 hours. Keep posting, Pause or Archive, for those allowed and whose
+     * product types cover it. A product counts as alerted only once someone got the alert.
+     */
     suspend fun sendFailedCheckAlerts() {
         val due = stores.products.dueForFailedCheckAlert()
         if (due.isEmpty()) return
-        val receivers = bot.pairings().filter { it.alerts }.mapNotNull { p ->
-            person(p.personId)?.takeIf { can(it, Action.PAUSE) }?.let {
-                p to
-                    it
-            }
-        }
+        val receivers = bot.pairings().filter { it.alerts }
+            .mapNotNull { p -> person(p.personId)?.takeIf { can(it, Action.PAUSE) }?.let { p to it } }
+        val today = clock.instant().atZone(ZoneOffset.UTC).toLocalDate().toEpochDay()
         for (product in due) {
-            for ((pairing, person) in receivers) {
-                api.sendText(
-                    pairing.chatId,
-                    BotStrings.format("product.failed", product.title, BotStrings["productState.${product.state.name}"]),
-                    BotKeys.forProduct(product.id, archive = can(person, Action.MANAGE_PRODUCTS)),
-                )
-            }
-            stores.products.markAlerted(product.id)
+            val delivered = alertProduct(product, receivers.filter { it.second.scope.coversProduct(product.productType) }, today)
+                ?: return // Telegram asked for a wait, or the bot cannot reach it: the rest wait for the next round.
+            if (delivered) stores.products.markAlerted(product.id)
         }
+    }
+
+    /** Sends one product's alert to each receiver: true if someone got it, false if nobody did, null to stop the round. */
+    private suspend fun alertProduct(product: CatalogProduct, receivers: List<Pair<BotPairing, Person>>, today: Long): Boolean? {
+        var delivered = false
+        for ((pairing, person) in receivers) {
+            val sent = api.sendText(
+                pairing.chatId,
+                BotStrings.format("product.failed", product.title, BotStrings["productState.${product.state.name}"]),
+                BotKeys.forProduct(product.id, today, archive = can(person, Action.MANAGE_PRODUCTS)),
+            )
+            when (sent) {
+                is Outcome.Ok -> delivered = true
+                is Outcome.Err -> if (!keepGoing(sent.error)) return null
+            }
+        }
+        return delivered
     }
 
     suspend fun sendDailySummaryIfDue() {
@@ -452,6 +534,7 @@ class ApprovalBot(
             is ReadyError.Blocked -> BotStrings.format("blocked", e.warnings.joinToString("; ") { BotStrings["warning.${it.name}"] })
             ReadyError.RedraftNeedsWordsReason -> BotStrings["stale"]
             is ReadyError.Words -> BotStrings["edit.badWords"]
+            ReadyError.ProductNotPostable -> BotStrings["notPostable"]
         }
     }
 

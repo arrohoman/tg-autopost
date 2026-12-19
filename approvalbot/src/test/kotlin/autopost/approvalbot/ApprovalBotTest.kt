@@ -49,7 +49,9 @@ import autopost.testing.FakeClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -208,7 +210,7 @@ class ApprovalBotTest {
     }
 
     @Test
-    fun `a pairing code works once, only in a private chat, and dies after five wrong tries`(): Unit = withKit {
+    fun `a pairing code works once, only in a private chat, and a stranger's wrong tries do not end it`(): Unit = withKit {
         val code = bot.pairingCode(Person.OWNER_ID)
         say(OWNER, code, private = false)
         assertEquals(null, stores.bot.byUser(OWNER), "a group chat is ignored")
@@ -220,9 +222,17 @@ class ApprovalBotTest {
 
         val m = member("Ana", Role.MODERATOR)
         val second = bot.pairingCode(m.id)
-        repeat(PairingCodes.MAX_WRONG_TRIES) { say(STRANGER, "%06d".format(it)) }
+        repeat(PairingCodes.MAX_WRONG_PER_USER + 3) { say(STRANGER, "%06d".format(it)) }
+        say(STRANGER, second)
+        assertEquals(null, stores.bot.byUser(STRANGER), "after five wrong tries a user's tries are ignored, even a right code")
         say(ANA, second)
-        assertEquals(null, stores.bot.byUser(ANA), "five wrong tries end every open code")
+        assertEquals(m.id, stores.bot.byUser(ANA)?.personId, "one stranger cannot end Ana's code")
+
+        val third = bot.pairingCode(Person.OWNER_ID)
+        (1..PairingCodes.MAX_WRONG_TOTAL).forEach { say(7000L + it, "%06d".format(it)) }
+        say(OWNER, third)
+        assertEquals(Person.OWNER_ID, stores.bot.byUser(OWNER)?.personId, "still the first pairing")
+        assertTrue(api.to(OWNER).count { it.text.startsWith("Paired") } == 1, "many wrong tries together end every open code")
     }
 
     @Test
@@ -231,9 +241,10 @@ class ApprovalBotTest {
         pair(Person.OWNER_ID, OWNER)
         api.sent.clear()
         bot.round()
-        val details = api.to(OWNER).last { it.keys.isNotEmpty() }
+        val details = api.to(OWNER).single { it.keys.isNotEmpty() }
         assertEquals(listOf("Approve", "Reject", "Edit"), details.keys.single().map { it.text })
-        assertTrue(details.text.contains("In English:"))
+        assertTrue(details.text.startsWith("[es] Coins 500 por"), "the post as it would go out, with the buttons")
+        assertTrue(api.to(OWNER).any { it.text.contains("In English:") }, "then the details")
         press(OWNER, details.keys.single().first().data, details.messageId)
         assertEquals(ReadyPostState.APPROVED, stores.posts.byId(post)?.state)
         assertEquals("owner", stores.posts.byId(post)?.decidedBy)
@@ -256,8 +267,8 @@ class ApprovalBotTest {
         val sam = member("Sam", Role.STAFF)
         pair(sam.id, SAM)
         bot.round()
-        val keys = api.to(SAM).last { it.kind == "text" && it.text.contains("In English:") }.keys
-        assertEquals(emptyList(), keys, "staff may not approve, reject or edit by default")
+        assertTrue(api.to(SAM).any { it.text.contains("In English:") }, "staff get the preview")
+        assertTrue(api.to(SAM).all { it.keys.isEmpty() }, "staff may not approve, reject or edit by default")
         press(SAM, approveData(this, post))
         assertEquals(ReadyPostState.WAITING, stores.posts.byId(post)?.state)
         assertEquals("Your role does not allow this.", api.answers().last())
@@ -384,8 +395,7 @@ class ApprovalBotTest {
         assertEquals(1, api.to(OWNER).count { it.text.startsWith("Checks for") }, "once a day")
         press(OWNER, alert.keys.single()[1].data, alert.messageId)
         assertTrue(stores.products.postingPaused(productId))
-        queue.refresh("system")
-        assertEquals(emptyList(), stores.posts.waiting(), "a paused product's posts do not wait")
+        assertEquals(emptyList(), stores.posts.waiting(), "a paused product's posts leave the queue at once, with no refresh")
     }
 
     @Test
@@ -409,6 +419,99 @@ class ApprovalBotTest {
         api.sent.clear()
         say(OWNER, "/queue")
         assertEquals(emptyList(), api.sent)
+    }
+
+    @Test
+    fun `an old failed-check alert and one outside a member's product types do nothing`(): Unit = withKit {
+        waitingPost()
+        val cards = member("Gil", Role.MODERATOR, WorkScope(productTypes = setOf(ProductType.GIFT_CARDS)))
+        pair(cards.id, ANA)
+        pair(Person.OWNER_ID, OWNER)
+        clock.advance(Duration.ofHours(25))
+        bot.sendFailedCheckAlerts()
+        assertTrue(api.to(ANA).none { it.text.startsWith("Checks for") }, "not their product type")
+        val day = clock.instant().atZone(java.time.ZoneOffset.UTC).toLocalDate().toEpochDay()
+        press(ANA, BotButton.encode(BotButton.PauseProduct(productId, day)))
+        assertEquals("This post's language or product type is outside your scope.", api.answers().last())
+        assertTrue(!stores.products.postingPaused(productId))
+        press(OWNER, BotButton.encode(BotButton.PauseProduct(productId, day - 3)))
+        assertTrue(api.answers().last().startsWith("This post was already decided"), "an alert from days ago")
+        assertTrue(!stores.products.postingPaused(productId))
+    }
+
+    @Test
+    fun `a failed-check alert nobody received is sent again later`(): Unit = withKit {
+        waitingPost()
+        pair(Person.OWNER_ID, OWNER)
+        clock.advance(Duration.ofHours(25))
+        api.failWith = BotError.Network("down")
+        bot.sendFailedCheckAlerts()
+        api.failWith = null
+        bot.sendFailedCheckAlerts()
+        assertEquals(1, api.to(OWNER).count { it.text.startsWith("Checks for") })
+    }
+
+    @Test
+    fun `presses from a group chat or from another bot do nothing`(): Unit = withKit {
+        val post = waitingPost()
+        pair(Person.OWNER_ID, OWNER)
+        api.sent.clear()
+        bot.handle(BotUpdate(500, press = BotPress("g", BotUser(OWNER, false), -100123, 1, approveData(this, post))))
+        bot.handle(BotUpdate(501, press = BotPress("b", BotUser(OWNER, true), OWNER, 1, approveData(this, post))))
+        assertEquals(emptyList(), api.sent)
+        assertEquals(ReadyPostState.WAITING, stores.posts.byId(post)?.state)
+    }
+
+    @Test
+    fun `queue says nothing waits only when nothing does`(): Unit = withKit {
+        waitingPost()
+        pair(Person.OWNER_ID, OWNER)
+        bot.round()
+        api.sent.clear()
+        say(OWNER, "/queue")
+        assertTrue(api.to(OWNER).none { it.text == "Nothing waits for a decision." }, "the preview was sent before")
+    }
+
+    @Test
+    fun `while Telegram asks for a wait nothing is sent, and old buttons are kept on record until they are really gone`(): Unit = withKit {
+        val post = waitingPost()
+        pair(Person.OWNER_ID, OWNER)
+        bot.round()
+        assertTrue(queue.approve(post, Person.owner()) is Outcome.Ok)
+        api.failWith = BotError.TooFast(120)
+        bot.clearDecided()
+        api.failWith = null
+        assertEquals(1, stores.bot.previews().size, "the buttons are still there, so the record stays")
+        api.sent.clear()
+        bot.clearDecided()
+        assertEquals(emptyList(), api.sent, "nothing reaches Telegram during the wait")
+        clock.advance(Duration.ofSeconds(121))
+        bot.clearDecided()
+        assertEquals(0, stores.bot.previews().size)
+        assertTrue(api.sent.any { it.kind == "keys" && it.keys.isEmpty() })
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `the poll loop moves the offset, survives a failure below it and skips messages from before it started`(): Unit = withKit {
+        pair(Person.OWNER_ID, OWNER)
+        api.sent.clear()
+        // Waiting before the start: a code from a stranger (skipped) and a /queue from the owner (skipped too: a message).
+        api.queue(BotUpdate(10, message = BotMessage(1, STRANGER, true, BotUser(STRANGER, false), "123456")))
+        api.throwOnUpdates = 0
+        kotlinx.coroutines.test.runTest {
+            val loop = launch { bot.run() }
+            advanceTimeBy(1_000)
+            assertEquals(0L to 0, api.polls.first(), "the first poll reads what waited, without waiting")
+            assertEquals(11L, api.polls[1].first, "the offset moved past it")
+            api.throwOnUpdates = 1
+            advanceTimeBy(30_000)
+            api.queue(BotUpdate(11, message = BotMessage(2, OWNER, true, BotUser(OWNER, false), "/help")))
+            advanceTimeBy(60_000)
+            assertTrue(api.to(OWNER).any { it.text.startsWith("Commands:") }, "the loop survived and answered")
+            loop.cancel()
+        }
+        assertEquals(null, stores.bot.byUser(STRANGER))
     }
 
     private companion object {

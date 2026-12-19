@@ -19,24 +19,26 @@ class ApprovalBotRulesTest {
         val codes = PairingCodes(Random(1))
         val code = codes.issue("owner", now)
         assertTrue(Regex("[0-9]{6}").matches(code))
-        assertEquals("owner", codes.redeem(code, now.plus(Duration.ofMinutes(9))))
-        assertNull(codes.redeem(code, now.plus(Duration.ofMinutes(9))), "once")
+        assertEquals("owner", codes.redeem(code, 1, now.plus(Duration.ofMinutes(9))))
+        assertNull(codes.redeem(code, 1, now.plus(Duration.ofMinutes(9))), "once")
         val late = codes.issue("member:1", now)
-        assertNull(codes.redeem(late, now.plus(PairingCodes.LIFETIME)), "ten minutes is the end")
+        assertNull(codes.redeem(late, 1, now.plus(PairingCodes.LIFETIME)), "ten minutes is the end")
     }
 
     @Test
-    fun `a new code replaces the person's old one, and wrong tries end every open code`() {
+    fun `a new code replaces the person's old one, wrong tries count per user, and many together end every code`() {
         val codes = PairingCodes(Random(2))
         val first = codes.issue("owner", now)
         val second = codes.issue("owner", now)
         assertNotEquals(first, second)
-        assertNull(codes.redeem(first, now))
+        assertNull(codes.redeem(first, 1, now))
         val other = codes.issue("member:1", now)
-        repeat(PairingCodes.MAX_WRONG_TRIES) { assertNull(codes.redeem("x$it", now)) }
-        assertNull(codes.redeem(second, now))
-        assertNull(codes.redeem(other, now))
-        assertTrue(!codes.hasOpenCode("owner", now))
+        repeat(PairingCodes.MAX_WRONG_PER_USER) { assertNull(codes.redeem("x$it", 666, now)) }
+        assertNull(codes.redeem(second, 666, now), "that user's tries are ignored now, even a right code")
+        assertEquals("owner", codes.redeem(second, 1, now), "nobody else's code ended")
+        (1..PairingCodes.MAX_WRONG_TOTAL).forEach { codes.redeem("y$it", 1000L + it, now) }
+        assertNull(codes.redeem(other, 2, now), "enough wrong tries from everyone end every open code")
+        assertTrue(!codes.hasOpenCode("member:1", now))
     }
 
     @Test
@@ -47,9 +49,9 @@ class ApprovalBotRulesTest {
             BotButton.Reject(1, hash),
             BotButton.RejectBecause(2, hash, RejectReason.BAD_IMAGE),
             BotButton.Edit(3, hash),
-            BotButton.KeepPosting(4),
-            BotButton.PauseProduct(5),
-            BotButton.ArchiveProduct(6),
+            BotButton.KeepPosting(4, 20_442),
+            BotButton.PauseProduct(5, 0),
+            BotButton.ArchiveProduct(6, 9_999_999),
         )
         buttons.forEach { b ->
             val data = BotButton.encode(b)
@@ -58,6 +60,7 @@ class ApprovalBotRulesTest {
         }
         listOf(
             "", "a", "a:1", "a:1:XYZ", "a:0:$hash", "a:-1:$hash", "z:1:$hash", "rr:1:$hash:99", "rr:1:$hash", "k:1:$hash",
+            "k:1", "k:1:12345678", "p:1:-1", "a:1:123",
             "a:1:${hash}0", "a:1:$hash:extra", "k:abc", "a:99999999999999999999:$hash", "x".repeat(70),
         ).forEach { assertNull(BotButton.parse(it), it) }
         assertEquals(hash, BotButton.hashOf(hash + "ffff"))

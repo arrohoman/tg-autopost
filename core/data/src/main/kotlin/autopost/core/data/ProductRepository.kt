@@ -282,6 +282,11 @@ class ProductRepository(
         }
     }
 
+    /** Products whose posting a person paused, for the app's Resume button. */
+    fun pausedProducts(): List<CatalogProduct> = DbLock.run {
+        db.botQueries.pausedProducts().executeAsList().mapNotNull { id -> q.productById(id).executeAsOneOrNull()?.toProduct() }
+    }
+
     fun postingPaused(productId: Long): Boolean = DbLock.run { db.botQueries.productPause(productId).executeAsOneOrNull() != null }
 
     fun markAlerted(productId: Long): Unit = DbLock.run { q.markAlerted(clock.instant().toEpochMilli(), productId) }

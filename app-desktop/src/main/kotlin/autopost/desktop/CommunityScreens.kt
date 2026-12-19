@@ -345,13 +345,16 @@ private fun RulesTab(d: DestinationView, communities: CommunityService) {
     Button(onClick = {
         message = when (val own = form.toRuleSet()) {
             is Outcome.Err -> own.error
-            is Outcome.Ok -> communities.saveRules(d.id, own.value)?.let { saved ->
-                version++
-                saved.changes.entries.joinToString(" ") { (field, change) ->
-                    Strings.format("rules.change.${change.name}", Strings["rule.${field.key}"])
+            is Outcome.Ok -> when (val result = communities.saveRules(d.id, own.value)) {
+                is RulesSave.Saved -> {
+                    version++
+                    result.saved.changes.entries.joinToString(" ") { (field, change) ->
+                        Strings.format("rules.change.${change.name}", Strings["rule.${field.key}"])
+                    }.ifEmpty { Strings["destination.saved"] }
                 }
-                    .ifEmpty { Strings["destination.saved"] }
-            } ?: Strings["rules.autoApproveOwnerOnly"]
+                RulesSave.AutoApproveOwnerOnly -> Strings["rules.autoApproveOwnerOnly"]
+                RulesSave.NotFound -> Strings["queue.error.notFound"]
+            }
         }
     }) { Text(Strings["rules.save"]) }
     message?.let { Text(it, color = MaterialTheme.colorScheme.error) }

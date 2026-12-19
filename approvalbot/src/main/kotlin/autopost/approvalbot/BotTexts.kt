@@ -34,11 +34,11 @@ object BotKeys {
         listOf(BotKey(BotStrings["reason.${r.name}"], BotButton.encode(BotButton.RejectBecause(postId, hash, r))))
     }
 
-    fun forProduct(productId: Long, archive: Boolean): List<List<BotKey>> = listOf(
+    fun forProduct(productId: Long, day: Long, archive: Boolean): List<List<BotKey>> = listOf(
         buildList {
-            add(BotKey(BotStrings["key.keep"], BotButton.encode(BotButton.KeepPosting(productId))))
-            add(BotKey(BotStrings["key.pause"], BotButton.encode(BotButton.PauseProduct(productId))))
-            if (archive) add(BotKey(BotStrings["key.archive"], BotButton.encode(BotButton.ArchiveProduct(productId))))
+            add(BotKey(BotStrings["key.keep"], BotButton.encode(BotButton.KeepPosting(productId, day))))
+            add(BotKey(BotStrings["key.pause"], BotButton.encode(BotButton.PauseProduct(productId, day))))
+            if (archive) add(BotKey(BotStrings["key.archive"], BotButton.encode(BotButton.ArchiveProduct(productId, day))))
         },
     )
 }

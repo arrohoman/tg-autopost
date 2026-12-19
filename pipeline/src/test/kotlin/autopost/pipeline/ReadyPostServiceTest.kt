@@ -7,6 +7,7 @@ import autopost.core.data.ReadyPostRepository
 import autopost.core.data.RejectNote
 import autopost.core.domain.Action
 import autopost.core.domain.AppSettings
+import autopost.core.domain.CheckResult
 import autopost.core.domain.CommunityKind
 import autopost.core.domain.DecisionKind
 import autopost.core.domain.Defaults
@@ -270,5 +271,83 @@ class ReadyPostServiceTest {
         service.refresh("system")
         assertEquals(emptyList(), service.queue(owner))
         assertEquals(ReadyError.AlreadyDecided(ReadyPostState.STALE), (service.approve(id, owner) as Outcome.Err).error)
+    }
+
+    @Test
+    fun `a product that sells out and comes back with the same words waits again instead of staying stuck`(): Unit = withKit {
+        val first = waitingPost()
+        val listing = ProductListing("a", "Coins 500", "500 coins", "", "", null, true)
+        db.repo.applyCheck(productId, CheckResult.Loaded(listing.copy(inStock = false)))
+        assertEquals(ProductState.SOLD_OUT, db.repo.product(productId)?.state)
+        assertEquals(0, service.refresh("system"))
+        db.repo.applyCheck(productId, CheckResult.Loaded(listing))
+        assertEquals(ProductState.ACTIVE, db.repo.product(productId)?.state)
+        assertEquals(1, service.refresh("system"), "the same content waits again")
+        val again = service.queue(owner).single().post
+        assertTrue(again.id != first)
+        assertEquals(ReadyPostState.STALE, (service.preview(first, owner) as Outcome.Ok).value.post.state)
+        assertIs<Outcome.Ok<*>>(service.approve(again.id, owner))
+    }
+
+    @Test
+    fun `a template switched away and back makes a new waiting post, and a rejected post is not offered again`(): Unit = withKit {
+        waitingPost()
+        val a = db.images.saveTemplate("a", """{"size":[10,10],"texts":[]}""", emptySet(), "owner")
+        val b = db.images.saveTemplate("b", """{"size":[20,20],"texts":[]}""", emptySet(), "owner")
+        settings = settings.copy(defaultTemplateId = a.id)
+        service.refresh("system")
+        val onA = service.queue(owner).single().post.id
+        settings = settings.copy(defaultTemplateId = b.id)
+        service.refresh("system")
+        settings = settings.copy(defaultTemplateId = a.id)
+        assertEquals(1, service.refresh("system"))
+        val backOnA = service.queue(owner).single().post
+        assertTrue(backOnA.id != onA, "a new post for the same content, not the stale one")
+        assertIs<Outcome.Ok<*>>(service.reject(backOnA.id, owner, RejectNote(RejectReason.BAD_IMAGE)))
+        assertEquals(0, service.refresh("system"), "rejected content stays rejected")
+        // While the product cannot post, the rejected post stays rejected too.
+        db.repo.pausePosting(productId, "owner")
+        service.refresh("system")
+        assertEquals(ReadyPostState.REJECTED, (service.preview(backOnA.id, owner) as Outcome.Ok).value.post.state)
+    }
+
+    @Test
+    fun `a paused product's posts leave the queue at once, cannot be approved, and come back on Resume`(): Unit = withKit {
+        val id = waitingPost()
+        db.repo.pausePosting(productId, "owner")
+        assertEquals(ReadyError.ProductNotPostable, (service.approve(id, owner) as Outcome.Err).error, "refused even before a refresh")
+        service.refreshProduct(productId, "owner")
+        assertEquals(emptyList(), service.queue(owner))
+        assertEquals(listOf(productId), service.pausedProducts(moderator).map { it.id })
+        assertEquals(emptyList(), service.pausedProducts(staff), "staff may not pause, so they see no Resume")
+        assertEquals(ReadyError.Refused(Refusal.NOT_ALLOWED), (service.resumeProduct(productId, staff) as Outcome.Err).error)
+        val giftCards = moderator.copy(scope = WorkScope(productTypes = setOf(ProductType.GIFT_CARDS)))
+        assertEquals(ReadyError.Refused(Refusal.OUT_OF_SCOPE), (service.resumeProduct(productId, giftCards) as Outcome.Err).error)
+        assertIs<Outcome.Ok<Unit>>(service.resumeProduct(productId, moderator))
+        assertEquals(1, service.queue(owner).size)
+    }
+
+    @Test
+    fun `Refresh needs a person who may see the queue`(): Unit = withKit {
+        waitingPost()
+        assertIs<Outcome.Ok<Int>>(service.refreshFor(staff))
+        overrides = PermissionOverrides(byPerson = mapOf(staff.id to mapOf(Action.VIEW_QUEUE to false)))
+        assertEquals(ReadyError.Refused(Refusal.NOT_ALLOWED), (service.refreshFor(staff) as Outcome.Err).error)
+    }
+
+    @Test
+    fun `an edit saves the new words, the event and the new post together`(): Unit = withKit {
+        val id = waitingPost()
+        val before = db.audit.count()
+        val fresh = (service.edit(id, owner, "Monedas Coins 500 por {price}. Escríbenos.", "Coins for {price}.") as Outcome.Ok).value
+        val old = (service.preview(id, owner) as Outcome.Ok).value
+        assertEquals(DecisionKind.EDITED, old.events.single().kind)
+        assertEquals(ReadyPostState.WAITING, fresh.state)
+        assertTrue(db.audit.count() > before)
+        // Bad words save nothing at all: no new draft, no event, the old post still waits.
+        val other = service.queue(owner).single().post.id
+        assertIs<ReadyError.Words>((service.edit(other, owner, "Solo $5", "Only $5") as Outcome.Err).error)
+        assertEquals(ReadyPostState.WAITING, (service.preview(other, owner) as Outcome.Ok).value.post.state)
+        assertEquals(emptyList(), (service.preview(other, owner) as Outcome.Ok).value.events)
     }
 }

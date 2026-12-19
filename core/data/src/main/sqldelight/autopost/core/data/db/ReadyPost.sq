@@ -7,7 +7,7 @@ CREATE TABLE ready_post (
     template_id TEXT,
     template_version INTEGER,
     layout_hash TEXT,
-    content_hash TEXT NOT NULL UNIQUE,
+    content_hash TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('WAITING', 'APPROVED', 'REJECTED', 'STALE')),
     created_at_ms INTEGER NOT NULL,
     decided_by TEXT,
@@ -15,6 +15,8 @@ CREATE TABLE ready_post (
 );
 
 CREATE INDEX ready_post_by_product ON ready_post(product_id, language, state);
+
+CREATE UNIQUE INDEX ready_post_live_hash ON ready_post(content_hash) WHERE state <> 'STALE';
 
 CREATE TRIGGER ready_post_frozen BEFORE UPDATE OF product_id, language, post_text_id, template_id, template_version, layout_hash, content_hash, created_at_ms ON ready_post
 BEGIN
@@ -25,6 +27,12 @@ CREATE TRIGGER ready_post_first_decision BEFORE UPDATE OF state ON ready_post
 BEGIN
     SELECT RAISE(ABORT, 'the first decision wins')
     WHERE old.state = 'STALE' OR (old.state IN ('APPROVED', 'REJECTED') AND new.state <> 'STALE');
+END;
+
+CREATE TRIGGER ready_post_decision_fixed BEFORE UPDATE OF decided_by, decided_at_ms ON ready_post
+BEGIN
+    SELECT RAISE(ABORT, 'who decided and when is never changed')
+    WHERE old.state <> 'WAITING';
 END;
 
 CREATE TRIGGER ready_post_no_delete BEFORE DELETE ON ready_post
@@ -71,8 +79,8 @@ SELECT last_insert_rowid();
 byId:
 SELECT * FROM ready_post WHERE id = ?;
 
-byHash:
-SELECT * FROM ready_post WHERE content_hash = ?;
+liveByHash:
+SELECT * FROM ready_post WHERE content_hash = ? AND state <> 'STALE';
 
 live:
 SELECT * FROM ready_post WHERE state IN ('WAITING', 'APPROVED') ORDER BY id;

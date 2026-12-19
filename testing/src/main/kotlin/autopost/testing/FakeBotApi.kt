@@ -22,16 +22,40 @@ class FakeBotApi(var username: String = "autopost_test_bot") : BotApi {
     val sent: MutableList<Sent> = java.util.Collections.synchronizedList(mutableListOf())
     val pending: ArrayDeque<BotUpdate> = ArrayDeque()
 
-    /** When set, every send fails with this error. */
+    /** When set, every call fails with this error. */
     var failWith: BotError? = null
+
+    /** The next getUpdates calls throw (a bug somewhere below the bot), this many times. */
+    var throwOnUpdates: Int = 0
+
+    /** The next getUpdates call answers with this error once (for example Telegram's "retry after"). */
+    var nextUpdatesError: BotError? = null
+
+    /** Every getUpdates call, with the offset and wait it asked for. */
+    val polls: MutableList<Pair<Long, Int>> = java.util.Collections.synchronizedList(mutableListOf())
     private val ids = AtomicLong(100)
 
     override suspend fun me(): Outcome<String, BotError> = failWith?.let { Outcome.Err(it) } ?: Outcome.Ok(username)
 
     override suspend fun updates(offset: Long, waitSeconds: Int): Outcome<List<BotUpdate>, BotError> {
+        polls += offset to waitSeconds
+        if (throwOnUpdates > 0) {
+            throwOnUpdates--
+            error("a test failure below the bot")
+        }
+        nextUpdatesError?.let {
+            nextUpdatesError = null
+            return Outcome.Err(it)
+        }
         failWith?.let { return Outcome.Err(it) }
         val out = synchronized(pending) { pending.filter { it.updateId >= offset }.also { pending.clear() } }
+        // A long poll with nothing new waits, as Telegram does (in virtual time under runTest).
+        if (out.isEmpty() && waitSeconds > 0) kotlinx.coroutines.delay(waitSeconds * MS)
         return Outcome.Ok(out)
+    }
+
+    fun queue(update: BotUpdate) {
+        synchronized(pending) { pending.addLast(update) }
     }
 
     override suspend fun sendText(chatId: Long, text: String, keys: List<List<BotKey>>): Outcome<Long, BotError> =
@@ -60,6 +84,10 @@ class FakeBotApi(var username: String = "autopost_test_bot") : BotApi {
     }
 
     fun to(chatId: Long): List<Sent> = synchronized(sent) { sent.filter { it.chatId == chatId } }
+
+    private companion object {
+        const val MS = 1_000L
+    }
 
     fun answers(): List<String> = synchronized(sent) { sent.filter { it.kind == "answer" }.map { it.text } }
 }

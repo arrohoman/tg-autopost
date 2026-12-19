@@ -12,18 +12,22 @@ import java.util.Random
 /**
  * Pairing codes for the approval bot (PLAN.md Sprint 9). The owner makes a 6-digit code for one person in Settings; that
  * person sends it to the bot from their own Telegram within 10 minutes, and the bot links their Telegram user to them.
- * Codes live only in memory. Every wrong code counts against every open code, and a code that has seen
- * [MAX_WRONG_TRIES] wrong tries is gone, so guessing is hopeless. A code works once.
+ * Codes live only in memory and work once. Wrong tries are counted per Telegram user: after [MAX_WRONG_PER_USER] that
+ * user's tries are ignored, so one stranger cannot end anyone's code; after [MAX_WRONG_TOTAL] wrong tries from everyone
+ * together, every open code ends, so guessing stays hopeless.
  */
 class PairingCodes(private val random: Random = SecureRandom()) {
-    private class Open(val personId: String, val code: String, val expires: Instant, var wrongTries: Int = 0)
+    private class Open(val personId: String, val code: String, val expires: Instant)
 
     private val open = mutableListOf<Open>()
+    private val wrongByUser = mutableMapOf<Long, Int>()
+    private var wrongTotal = 0
 
     /** A new code for [personId]; an older open code for the same person stops working. */
     @Synchronized
     fun issue(personId: String, now: Instant): String {
-        open.removeAll { it.personId == personId || it.expires <= now }
+        tidy(now)
+        open.removeAll { it.personId == personId }
         var code: String
         do {
             code = (0 until DIGITS).map { random.nextInt(BASE) }.joinToString("")
@@ -34,13 +38,15 @@ class PairingCodes(private val random: Random = SecureRandom()) {
 
     /** The person a code was made for, or null. A wrong or late code is counted and never says which part was wrong. */
     @Synchronized
-    fun redeem(text: String, now: Instant): String? {
-        open.removeAll { it.expires <= now || it.wrongTries >= MAX_WRONG_TRIES }
+    fun redeem(text: String, fromUser: Long, now: Instant): String? {
+        tidy(now)
+        if (open.isEmpty() || (wrongByUser[fromUser] ?: 0) >= MAX_WRONG_PER_USER) return null
         val typed = text.trim()
         val match = open.firstOrNull { sameCode(it.code, typed) }
         if (match == null) {
-            open.forEach { it.wrongTries++ }
-            open.removeAll { it.wrongTries >= MAX_WRONG_TRIES }
+            wrongByUser[fromUser] = (wrongByUser[fromUser] ?: 0) + 1
+            wrongTotal++
+            if (wrongTotal >= MAX_WRONG_TOTAL) open.clear()
             return null
         }
         open.remove(match)
@@ -50,11 +56,21 @@ class PairingCodes(private val random: Random = SecureRandom()) {
     @Synchronized
     fun hasOpenCode(personId: String, now: Instant): Boolean = open.any { it.personId == personId && it.expires > now }
 
+    /** Old codes go; once none is open, the wrong-try counts start again. */
+    private fun tidy(now: Instant) {
+        open.removeAll { it.expires <= now }
+        if (open.isEmpty()) {
+            wrongByUser.clear()
+            wrongTotal = 0
+        }
+    }
+
     private fun sameCode(a: String, b: String) = MessageDigest.isEqual(a.toByteArray(), b.toByteArray())
 
     companion object {
         const val DIGITS: Int = 6
-        const val MAX_WRONG_TRIES: Int = 5
+        const val MAX_WRONG_PER_USER: Int = 5
+        const val MAX_WRONG_TOTAL: Int = 20
         val LIFETIME: Duration = Duration.ofMinutes(10)
         private const val BASE = 10
     }
@@ -73,11 +89,12 @@ sealed interface BotButton {
 
     data class Edit(val postId: Long, val hash: String) : BotButton
 
-    data class KeepPosting(val productId: Long) : BotButton
+    /** Product buttons carry the day the alert went out (days since 1970, UTC), so an old alert stops working. */
+    data class KeepPosting(val productId: Long, val day: Long) : BotButton
 
-    data class PauseProduct(val productId: Long) : BotButton
+    data class PauseProduct(val productId: Long, val day: Long) : BotButton
 
-    data class ArchiveProduct(val productId: Long) : BotButton
+    data class ArchiveProduct(val productId: Long, val day: Long) : BotButton
 
     companion object {
         const val HASH_CHARS: Int = 16
@@ -91,9 +108,9 @@ sealed interface BotButton {
             is Reject -> "r:${button.postId}:${button.hash}"
             is RejectBecause -> "rr:${button.postId}:${button.hash}:${button.reason.ordinal}"
             is Edit -> "e:${button.postId}:${button.hash}"
-            is KeepPosting -> "k:${button.productId}"
-            is PauseProduct -> "p:${button.productId}"
-            is ArchiveProduct -> "x:${button.productId}"
+            is KeepPosting -> "k:${button.productId}:${button.day}"
+            is PauseProduct -> "p:${button.productId}:${button.day}"
+            is ArchiveProduct -> "x:${button.productId}:${button.day}"
         }.also { require(it.toByteArray().size <= MAX_BYTES) { "button data too long" } }
 
         /** Reads button data strictly; anything else is null and does nothing. */
@@ -102,8 +119,9 @@ sealed interface BotButton {
             val parts = data.split(":")
             val id = parts.getOrNull(1)?.takeIf { it.length <= MAX_ID_DIGITS }?.toLongOrNull()?.takeIf { it > 0 } ?: return null
             val hash = parts.getOrNull(2)?.takeIf { HEX.matches(it) }
+            val day = parts.getOrNull(2)?.takeIf { DAY.matches(it) }?.toLong()
             return when {
-                parts.size == PRODUCT_PARTS -> productButton(parts[0], id)
+                parts.size == POST_PARTS && parts[0] in PRODUCT_KINDS && day != null -> productButton(parts[0], id, day)
                 parts.size == POST_PARTS && hash != null -> postButton(parts[0], id, hash)
                 parts.size == REASON_PARTS && parts[0] == "rr" && hash != null ->
                     parts[REASON_PARTS - 1].toIntOrNull()?.let { RejectReason.entries.getOrNull(it) }?.let { RejectBecause(id, hash, it) }
@@ -111,12 +129,15 @@ sealed interface BotButton {
             }
         }
 
-        private fun productButton(kind: String, id: Long): BotButton? = when (kind) {
-            "k" -> KeepPosting(id)
-            "p" -> PauseProduct(id)
-            "x" -> ArchiveProduct(id)
+        private fun productButton(kind: String, id: Long, day: Long): BotButton? = when (kind) {
+            "k" -> KeepPosting(id, day)
+            "p" -> PauseProduct(id, day)
+            "x" -> ArchiveProduct(id, day)
             else -> null
         }
+
+        /** How many days a product alert's buttons keep working. */
+        const val PRODUCT_BUTTON_DAYS: Long = 2
 
         private fun postButton(kind: String, id: Long, hash: String): BotButton? = when (kind) {
             "a" -> Approve(id, hash)
@@ -126,7 +147,8 @@ sealed interface BotButton {
         }
 
         private const val MAX_ID_DIGITS = 19
-        private const val PRODUCT_PARTS = 2
+        private val DAY = Regex("[0-9]{1,7}")
+        private val PRODUCT_KINDS = setOf("k", "p", "x")
         private const val POST_PARTS = 3
         private const val REASON_PARTS = 4
     }

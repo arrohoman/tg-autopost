@@ -59,6 +59,9 @@ sealed interface ReadyError {
     data object RedraftNeedsWordsReason : ReadyError
 
     data class Words(val error: TextError) : ReadyError
+
+    /** The product is not active, or a person paused its posting: nothing of it is approved until that changes. */
+    data object ProductNotPostable : ReadyError
 }
 
 /** What one destination that would get this post allows. */
@@ -123,18 +126,56 @@ class ReadyPostService(
      */
     fun refresh(actor: String): Int {
         val needed = postTexts.needs().keys
-        for (product in products.products()) {
-            val active = product.state == ProductState.ACTIVE && !products.postingPaused(product.id)
-            val languages = needed + posts.forProduct(product.id).filter { it.state != ReadyPostState.STALE }.map { it.language }
-            for (language in languages) {
-                val frozen = if (active && language in needed) freezeNow(product, language, actor) else null
-                posts.forProduct(product.id)
-                    .filter { it.language == language && it.state != ReadyPostState.STALE && it.id != frozen?.id }
-                    .forEach { posts.markStale(it.id, actor, if (active) "replaced" else "product not active or paused") }
-            }
-        }
+        products.products().forEach { refreshOne(it, needed, actor) }
         return posts.waiting().size
     }
+
+    /** The same as [refresh], for one product: used at once when a person pauses or archives it. */
+    fun refreshProduct(productId: Long, actor: String) {
+        products.product(productId)?.let { refreshOne(it, postTexts.needs().keys, actor) }
+    }
+
+    /** Products a person paused (from the bot's failed-check alert) that this person may resume. */
+    fun pausedProducts(person: Person): List<CatalogProduct> = if (TeamPermissions.allows(person, Action.PAUSE, overrides())) {
+        products.pausedProducts().filter { person.scope.coversProduct(it.productType) }
+    } else {
+        emptyList()
+    }
+
+    /** Resumes a paused product's posting; its current words are frozen again at once. */
+    fun resumeProduct(productId: Long, person: Person): Outcome<Unit, ReadyError> {
+        val product = products.product(productId) ?: return Outcome.Err(ReadyError.NotFound)
+        TeamPermissions.check(person, Action.PAUSE, overrides())?.let { return Outcome.Err(ReadyError.Refused(it)) }
+        if (!person.scope.coversProduct(product.productType)) return Outcome.Err(ReadyError.Refused(Refusal.OUT_OF_SCOPE))
+        if (!products.resumePosting(productId, person.id)) return Outcome.Err(ReadyError.NotFound)
+        refreshProduct(productId, person.id)
+        return Outcome.Ok(Unit)
+    }
+
+    /** Refresh pressed by a person: they must be able to see the queue. */
+    fun refreshFor(person: Person): Outcome<Int, ReadyError> {
+        TeamPermissions.check(person, Action.VIEW_QUEUE, overrides())?.let { return Outcome.Err(ReadyError.Refused(it)) }
+        return Outcome.Ok(refresh(person.id))
+    }
+
+    /**
+     * A product that cannot post (not active, or its posting paused) loses its waiting and approved posts; a rejected post
+     * stays rejected, so the same content is not offered again when the product comes back. Otherwise the current words
+     * are frozen, and any other post of that language goes stale.
+     */
+    private fun refreshOne(product: CatalogProduct, needed: Set<String>, actor: String) {
+        val canPost = postable(product)
+        val languages = needed + posts.forProduct(product.id).filter { it.state != ReadyPostState.STALE }.map { it.language }
+        for (language in languages) {
+            val frozen = if (canPost && language in needed) freezeNow(product, language, actor) else null
+            posts.forProduct(product.id)
+                .filter { it.language == language && it.id != frozen?.id }
+                .filter { if (canPost) it.state != ReadyPostState.STALE else it.state in LIVE }
+                .forEach { posts.markStale(it.id, actor, if (canPost) "replaced" else "product not active or paused") }
+        }
+    }
+
+    private fun postable(product: CatalogProduct) = product.state == ProductState.ACTIVE && !products.postingPaused(product.id)
 
     /** The waiting posts this person may see, in a stable order. */
     fun queue(person: Person): List<QueueItem> {
@@ -180,7 +221,12 @@ class ReadyPostService(
         TeamPermissions.check(person, Action.APPROVE, overrides(), target(post, product, text), settings().noSelfApproval)?.let {
             return Outcome.Err(ReadyError.Refused(it))
         }
-        if (post.state != ReadyPostState.WAITING) return Outcome.Err(ReadyError.AlreadyDecided(post.state))
+        val notNow = when {
+            post.state != ReadyPostState.WAITING -> ReadyError.AlreadyDecided(post.state)
+            !postable(product) -> ReadyError.ProductNotPostable
+            else -> null
+        }
+        if (notNow != null) return Outcome.Err(notNow)
         val warnings = PreviewRules.warnings(previewInput(post, product, text))
         if (PreviewRules.blocksApproval(warnings)) return Outcome.Err(ReadyError.Blocked(warnings.filter { it.blocks }))
         return result(posts.approve(id, hashNow(post, product), person.id))
@@ -223,12 +269,15 @@ class ReadyPostService(
         val refused = TeamPermissions.check(person, Action.EDIT, overrides(), target(post, product, text))
         if (refused != null) return Outcome.Err(ReadyError.Refused(refused))
         if (post.state == ReadyPostState.STALE) return Outcome.Err(ReadyError.AlreadyDecided(post.state))
-        return when (val r = postTexts.editByHand(product.id, post.language, newText, backTranslation, person.id)) {
-            is Outcome.Err -> Outcome.Err(ReadyError.Words(r.error))
-            is Outcome.Ok -> {
-                posts.recordEdit(post.id, aiText = text.text, finalText = r.value.text, actor = person.id)
-                freezeNow(checkNotNull(products.product(product.id)), post.language, person.id)
-                    ?.let { Outcome.Ok(it) } ?: Outcome.Err(ReadyError.OutOfDate)
+        // The new words, the edit event with both texts and the new post: one transaction (decision events, Sprint 8).
+        return posts.atomically {
+            when (val r = postTexts.editByHand(product.id, post.language, newText, backTranslation, person.id)) {
+                is Outcome.Err -> Outcome.Err(ReadyError.Words(r.error))
+                is Outcome.Ok -> {
+                    posts.recordEdit(post.id, aiText = text.text, finalText = r.value.text, actor = person.id)
+                    // The words were just saved as a draft, so they freeze; anything else is a bug and rolls it all back.
+                    Outcome.Ok(checkNotNull(freezeNow(checkNotNull(products.product(product.id)), post.language, person.id)))
+                }
             }
         }
     }
@@ -317,5 +366,9 @@ class ReadyPostService(
         ReadyDecision.NotFound -> Outcome.Err(ReadyError.NotFound)
         is ReadyDecision.AlreadyDecided -> Outcome.Err(ReadyError.AlreadyDecided(decision.state))
         ReadyDecision.OutOfDate -> Outcome.Err(ReadyError.OutOfDate)
+    }
+
+    private companion object {
+        val LIVE = setOf(ReadyPostState.WAITING, ReadyPostState.APPROVED)
     }
 }

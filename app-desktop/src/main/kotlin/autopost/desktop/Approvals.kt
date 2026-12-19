@@ -9,6 +9,7 @@ import autopost.core.domain.TeamPermissions
 import autopost.pipeline.PostTextService
 import autopost.pipeline.ReadyPostService
 import autopost.pipeline.ReadyPostStores
+import kotlinx.coroutines.launch
 import java.nio.file.Path
 
 /** Who is using the app now. Set by the lock screen; read by every service that logs an action. */
@@ -43,4 +44,20 @@ class Approvals(private val services: AppServices, telegram: TelegramService?, i
         val plan = if (model.isBlank()) ModelPlan(listOf(WriterSetup.GEMINI, WriterSetup.CLAUDE)) else WriterSetup.DEFAULT_PLAN
         WriterSetup.chain(services.secrets, model, plan)
     }
+}
+
+/**
+ * Runs slow work (database writes, DPAPI, files, the writer) on the IO dispatcher, never on the UI thread (CLAUDE.md),
+ * then hands the result back on the UI thread.
+ */
+class OffUi(private val scope: kotlinx.coroutines.CoroutineScope, private val io: kotlinx.coroutines.CoroutineDispatcher) {
+    fun <T> run(work: suspend () -> T, then: (T) -> Unit = {}) {
+        scope.launch { then(kotlinx.coroutines.withContext(io) { work() }) }
+    }
+}
+
+@androidx.compose.runtime.Composable
+fun rememberOffUi(services: AppServices): OffUi {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    return androidx.compose.runtime.remember(scope) { OffUi(scope, services.io) }
 }

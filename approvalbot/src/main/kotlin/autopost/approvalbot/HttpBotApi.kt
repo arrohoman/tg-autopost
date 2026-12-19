@@ -3,8 +3,10 @@ package autopost.approvalbot
 import autopost.core.domain.Outcome
 import autopost.core.domain.map
 import autopost.core.secrets.Secret
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -24,6 +26,7 @@ import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.URI
+import java.net.URISyntaxException
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
@@ -82,8 +85,8 @@ class HttpBotApi(
     override suspend fun sendPhoto(chatId: Long, photo: Path, caption: String, keys: List<List<BotKey>>): Outcome<Long, BotError> {
         val secret = token() ?: return Outcome.Err(BotError.NoToken)
         val boundary = "autopost-" + UUID.randomUUID()
-        val bytes = withContext(io) {
-            ByteArrayOutputStream().apply {
+        return send {
+            val bytes = ByteArrayOutputStream().apply {
                 field(boundary, "chat_id", chatId.toString())
                 field(boundary, "caption", caption)
                 if (keys.isNotEmpty()) field(boundary, "reply_markup", BotJson.keyboard(keys).toString())
@@ -92,13 +95,12 @@ class HttpBotApi(
                 write(Files.readAllBytes(photo))
                 write("\r\n--$boundary--\r\n".toByteArray())
             }.toByteArray()
-        }
-        val request = HttpRequest.newBuilder(URI(address(secret, "sendPhoto")))
-            .timeout(Duration.ofSeconds(SEND_SECONDS))
-            .header("Content-Type", "multipart/form-data; boundary=$boundary")
-            .POST(HttpRequest.BodyPublishers.ofByteArray(bytes))
-            .build()
-        return send(request).map { messageId(it) }
+            HttpRequest.newBuilder(URI(address(secret, "sendPhoto")))
+                .timeout(Duration.ofSeconds(SEND_SECONDS))
+                .header("Content-Type", "multipart/form-data; boundary=$boundary")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(bytes))
+                .build()
+        }.map { messageId(it) }
     }
 
     override suspend fun setKeys(chatId: Long, messageId: Long, keys: List<List<BotKey>>): Outcome<Unit, BotError> {
@@ -124,24 +126,34 @@ class HttpBotApi(
         timeout: Duration = Duration.ofSeconds(SEND_SECONDS),
     ): Outcome<JsonElement, BotError> {
         val secret = token() ?: return Outcome.Err(BotError.NoToken)
-        val request = HttpRequest.newBuilder(URI(address(secret, method)))
-            .timeout(timeout)
-            .header("Content-Type", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
-            .build()
-        return send(request)
+        return send {
+            HttpRequest.newBuilder(URI(address(secret, method)))
+                .timeout(timeout)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
+                .build()
+        }
     }
 
-    private suspend fun send(request: HttpRequest): Outcome<JsonElement, BotError> = withContext(io) {
-        try {
-            val reply = client.send(request, HttpResponse.BodyHandlers.ofString())
-            BotJson.result(reply.statusCode(), reply.body())
-        } catch (e: IOException) {
-            Outcome.Err(BotError.Network(e::class.simpleName ?: "IOException"))
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-            Outcome.Err(BotError.Network("interrupted"))
-        }
+    /**
+     * Builds and sends one request. Nothing escapes as an exception: a token that makes a bad address, an image that cannot
+     * be read and a network failure all become typed errors that name only their kind, never a message that could hold
+     * the address and so the token. The request is cancellable: stopping the bot ends it at once.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun send(build: () -> HttpRequest): Outcome<JsonElement, BotError> = try {
+        val request = withContext(io) { build() }
+        val reply = client.sendAsync(request, HttpResponse.BodyHandlers.ofString()).await()
+        BotJson.result(reply.statusCode(), reply.body())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: URISyntaxException) {
+        // A token that cannot be part of an address is not a token Telegram would take.
+        Outcome.Err(BotError.Unauthorized)
+    } catch (e: IOException) {
+        Outcome.Err(BotError.Network(e::class.simpleName ?: "IOException"))
+    } catch (e: Exception) {
+        Outcome.Err(BotError.Network(e::class.simpleName.orEmpty()))
     }
 
     private fun messageId(result: JsonElement): Long = result.jsonObject["message_id"]?.jsonPrimitive?.longOrNull ?: 0L

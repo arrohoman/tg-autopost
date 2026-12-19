@@ -79,13 +79,14 @@ class ReadyPostRepository(
     private val q get() = db.readyPostQueries
 
     /**
-     * Freezes the text and template as a waiting post, unless the same content is already frozen (then that one is
-     * returned, whatever its state: a rejected post is not offered again). Other live posts for the product and language
-     * go stale.
+     * Freezes the text and template as a waiting post, unless the same content is already frozen and not stale (then that
+     * one is returned: a waiting or approved post stays as it is, and a rejected post is not offered again). Content whose
+     * only post went stale (a product that sold out and came back) is frozen again as a new waiting post. Other posts of
+     * the product and language go stale.
      */
     fun freeze(new: NewReadyPost, actor: String): ReadyPost = DbLock.run {
         db.transactionWithResult {
-            q.byHash(new.contentHash).executeAsOneOrNull()?.let { return@transactionWithResult post(it) }
+            q.liveByHash(new.contentHash).executeAsOneOrNull()?.let { return@transactionWithResult post(it) }
             q.forProduct(new.productId).executeAsList()
                 .filter { it.language == new.language && it.state != ReadyPostState.STALE.name }
                 .forEach { stale(it) }
@@ -188,6 +189,9 @@ class ReadyPostRepository(
             true
         }
     }
+
+    /** Runs [block] as one transaction: everything in it is saved together, or nothing is. */
+    fun <T> atomically(block: () -> T): T = DbLock.run { db.transactionWithResult { block() } }
 
     fun byId(id: Long): ReadyPost? = DbLock.run { q.byId(id).executeAsOneOrNull()?.let(::post) }
 

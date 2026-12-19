@@ -25,7 +25,7 @@ class EncryptedDatabaseTest {
         openOk(f, newKey(), clock).use { db ->
             assertNull(db.migration)
             assertEquals(EncryptedDatabase.schemaVersion, EncryptedDatabase.userVersion(db.driver))
-            assertEquals(9L, EncryptedDatabase.schemaVersion)
+            assertEquals(10L, EncryptedDatabase.schemaVersion)
             val tables = db.driver.queryStrings("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
             assertEquals(
                 listOf(

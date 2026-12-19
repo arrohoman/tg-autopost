@@ -10,6 +10,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,7 +21,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import autopost.approvalbot.BotStatus
+import autopost.core.domain.Action
+import autopost.core.domain.PermissionOverrides
 import autopost.core.domain.Person
+import autopost.core.domain.TeamPermissions
+import kotlinx.coroutines.withContext
 
 /**
  * The approval bot in Settings (owner only): the token (typed here, kept with DPAPI, never shown again), the bot's state,
@@ -28,10 +33,16 @@ import autopost.core.domain.Person
  */
 @Composable
 fun BotPage(services: AppServices, owner: Person, bot: BotRunner) {
+    // Only the owner gets here; the page checks again, as every Settings page does.
+    if (!TeamPermissions.allows(owner, Action.EDIT_SETTINGS, PermissionOverrides.NONE)) return
+    val offUi = rememberOffUi(services)
     val status by bot.status.collectAsState()
     var typed by remember { mutableStateOf("") }
     var version by remember { mutableStateOf(0) }
-    var hasToken by remember(version) { mutableStateOf(bot.hasToken()) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var hasToken by remember { mutableStateOf(false) }
+    // Reading the secret store is DPAPI work: off the UI thread.
+    LaunchedEffect(version) { hasToken = withContext(services.io) { bot.hasToken() } }
     var code by remember { mutableStateOf<Pair<String, String>?>(null) }
     val pairings = remember(version) { services.bot.pairings().associateBy { it.personId } }
     val people = remember(version) { listOf(Person.owner()) + services.team.members().filter { it.active }.map { it.asPerson() } }
@@ -48,18 +59,22 @@ fun BotPage(services: AppServices, owner: Person, bot: BotRunner) {
             modifier = Modifier.width(380.dp),
         )
         Button(enabled = typed.isNotEmpty(), onClick = {
-            bot.saveToken(typed, owner.id)
+            val value = typed
             typed = ""
-            version++
+            offUi.run({ bot.saveToken(value, owner.id) }) { result ->
+                message = when (result) {
+                    BotRunner.TokenSave.SAVED -> null
+                    BotRunner.TokenSave.NOT_A_TOKEN -> Strings["bot.token.bad"]
+                    BotRunner.TokenSave.FAILED -> Strings["ai.key.failed"]
+                }
+                version++
+            }
         }) { Text(Strings["bot.token.save"]) }
         if (hasToken) {
-            TextButton(onClick = {
-                bot.removeToken(owner.id)
-                hasToken = false
-                version++
-            }) { Text(Strings["bot.token.remove"]) }
+            TextButton(onClick = { offUi.run({ bot.removeToken(owner.id) }) { version++ } }) { Text(Strings["bot.token.remove"]) }
         }
     }
+    message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     Text(Strings["bot.people"], style = MaterialTheme.typography.titleSmall)
     people.forEach { p ->
         val pairing = pairings[p.id]
@@ -71,13 +86,9 @@ fun BotPage(services: AppServices, owner: Person, bot: BotRunner) {
             )
             OutlinedButton(enabled = hasToken, onClick = { code = p.name to bot.pairingCode(p.id) }) { Text(Strings["bot.pair"]) }
             if (pairing != null) {
+                TextButton(onClick = { offUi.run({ bot.unpair(p.id, owner.id) }) { version++ } }) { Text(Strings["bot.unpair"]) }
                 TextButton(onClick = {
-                    services.bot.unpair(p.id, owner.id)
-                    version++
-                }) { Text(Strings["bot.unpair"]) }
-                TextButton(onClick = {
-                    services.bot.setAlerts(p.id, !pairing.alerts, owner.id)
-                    version++
+                    offUi.run({ services.bot.setAlerts(p.id, !pairing.alerts, owner.id) }) { version++ }
                 }) { Text(if (pairing.alerts) Strings["bot.alerts.off"] else Strings["bot.alerts.on"]) }
             }
         }

@@ -38,6 +38,9 @@ data class WorkScope(val languages: Set<String>? = null, val productTypes: Set<P
     fun covers(language: String, productType: ProductType): Boolean =
         (languages == null || language in languages) && (productTypes == null || productType in productTypes)
 
+    /** For a whole product (all its languages): only the product type counts. */
+    fun coversProduct(productType: ProductType): Boolean = productTypes == null || productType in productTypes
+
     companion object {
         val ALL: WorkScope = WorkScope()
     }

@@ -12,6 +12,7 @@ import autopost.core.logging.LogChannel
 import autopost.core.secrets.Secret
 import autopost.core.secrets.SecretName
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,26 +50,35 @@ class BotRunner(private val services: AppServices, approvals: Approvals, profile
 
     fun hasToken(): Boolean = token() != null
 
-    /** Starts the bot when a token is saved. Safe to call again: it restarts. */
+    /**
+     * Starts the bot when a token is saved. Safe to call again: the old loop is stopped and waited for first, so two
+     * loops never poll at once.
+     */
     @Synchronized
     fun restart() {
-        job?.cancel()
-        job = null
-        if (!hasToken()) {
-            _status.value = BotStatus.Off
-            return
-        }
+        val old = job
         job = services.scope.launch {
+            old?.cancelAndJoin()
+            if (!hasToken()) {
+                _status.value = BotStatus.Off
+                return@launch
+            }
             launch { bot.status.collect { _status.value = it } }
             bot.run()
         }
     }
 
-    fun saveToken(value: String, actor: String): Boolean {
-        val ok = services.secrets.put(SecretName.APPROVAL_BOT_TOKEN, Secret.of(value.trim())) is Outcome.Ok
+    /** Why a token was not saved. */
+    enum class TokenSave { SAVED, NOT_A_TOKEN, FAILED }
+
+    /** Saves a new token (only one that looks like a bot token) and restarts the bot; every pairing stays. */
+    fun saveToken(value: String, actor: String): TokenSave {
+        val typed = value.trim()
+        if (!TOKEN.matches(typed)) return TokenSave.NOT_A_TOKEN
+        val ok = services.secrets.put(SecretName.APPROVAL_BOT_TOKEN, Secret.of(typed)) is Outcome.Ok
         if (ok) services.audit.append(actor, "bot.token_saved", "approval-bot")
         restart()
-        return ok
+        return if (ok) TokenSave.SAVED else TokenSave.FAILED
     }
 
     fun removeToken(actor: String) {
@@ -81,8 +91,19 @@ class BotRunner(private val services: AppServices, approvals: Approvals, profile
         restart()
     }
 
+    /** Unpairs a person and forgets anything they had in progress with the bot (an edit). */
+    fun unpair(personId: String, actor: String) {
+        val pairing = services.bot.byPerson(personId)
+        if (services.bot.unpair(personId, actor) && pairing != null) bot.forget(pairing.telegramUserId)
+    }
+
     /** A 6-digit code for [personId], good for 10 minutes. Only the owner calls this, from Settings. */
     fun pairingCode(personId: String): String = bot.pairingCode(personId)
+
+    private companion object {
+        /** A bot token: the bot's number, a colon, then at least 30 letters, digits, dashes or underscores. */
+        val TOKEN = Regex("[0-9]{5,15}:[A-Za-z0-9_-]{30,64}")
+    }
 
     private fun token(): Secret? = (services.secrets.get(SecretName.APPROVAL_BOT_TOKEN) as? Outcome.Ok)?.value
 }

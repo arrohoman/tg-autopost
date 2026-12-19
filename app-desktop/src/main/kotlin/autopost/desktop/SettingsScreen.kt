@@ -12,6 +12,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -126,6 +127,7 @@ private fun TeamPage(services: AppServices, owner: Person, ownerPinSet: Boolean,
 
 @Composable
 private fun MemberCard(m: TeamMember, services: AppServices, owner: Person, onPin: () -> Unit, onChange: (TeamChange) -> Unit) {
+    val offUi = rememberOffUi(services)
     var languages by remember(m.id, m.scope) { mutableStateOf(m.scope.languages?.sorted()?.joinToString(", ").orEmpty()) }
     var types by remember(m.id, m.scope) { mutableStateOf(m.scope.productTypes ?: ProductType.entries.toSet()) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -140,9 +142,15 @@ private fun MemberCard(m: TeamMember, services: AppServices, owner: Person, onPi
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             listOf(Role.MODERATOR, Role.STAFF).forEach { r ->
-                Choice(Strings["role.${r.name}"], m.role == r) { if (m.role != r) onChange(services.team.setRole(m.id, r, owner.id)) }
+                Choice(Strings["role.${r.name}"], m.role == r) {
+                    if (m.role !=
+                        r
+                    ) {
+                        offUi.run({ services.team.setRole(m.id, r, owner.id) }, onChange)
+                    }
+                }
             }
-            TextButton(onClick = { onChange(services.team.setActive(m.id, !m.active, owner.id)) }) {
+            TextButton(onClick = { offUi.run({ services.team.setActive(m.id, !m.active, owner.id) }, onChange) }) {
                 Text(if (m.active) Strings["team.deactivate"] else Strings["team.activate"])
             }
             TextButton(onClick = onPin) { Text(Strings["team.resetPin"]) }
@@ -159,7 +167,7 @@ private fun MemberCard(m: TeamMember, services: AppServices, owner: Person, onPi
                 languages = codes.takeIf { it.isNotEmpty() },
                 productTypes = types.takeIf { it != ProductType.entries.toSet() },
             )
-            onChange(services.team.setScope(m.id, scope, owner.id))
+            offUi.run({ services.team.setScope(m.id, scope, owner.id) }, onChange)
         }) { Text(Strings["team.scope.save"]) }
     }
 }
@@ -232,6 +240,7 @@ private fun teamText(r: TeamChange): String = when (r) {
 
 @Composable
 private fun PermissionsPage(services: AppServices, owner: Person, onChanged: () -> Unit) {
+    val offUi = rememberOffUi(services)
     var version by remember { mutableStateOf(0) }
     val overrides = remember(version) { services.team.overrides() }
     val members = remember { services.team.members() }
@@ -256,8 +265,7 @@ private fun PermissionsPage(services: AppServices, owner: Person, onChanged: () 
                 (if (allowed) Strings["permissions.yes"] else Strings["permissions.no"]) + " (" + Strings["source.${source.name}"] + ")",
                 modifier = Modifier.width(200.dp),
             )
-            fun set(value: Boolean?) {
-                services.team.setOverride(subject, action, value, owner.id)
+            fun set(value: Boolean?) = offUi.run({ services.team.setOverride(subject, action, value, owner.id) }) {
                 version++
                 onChanged()
             }
@@ -279,6 +287,7 @@ private fun PermissionsPage(services: AppServices, owner: Person, onChanged: () 
 
 @Composable
 private fun DefaultsPage(services: AppServices, owner: Person) {
+    val offUi = rememberOffUi(services)
     var version by remember { mutableStateOf(0) }
     val current = remember(version) { services.appSettings.read() }
     val form = remember(version) {
@@ -293,19 +302,18 @@ private fun DefaultsPage(services: AppServices, owner: Person) {
     Field(Strings["defaults.priceJump"], jump) { jump = it.filter(Char::isDigit).take(MAX_DIGITS) }
     Field(Strings["defaults.joins"], joins) { joins = it.filter(Char::isDigit).take(MAX_DIGITS) }
     Button(onClick = {
-        message = when (val rules = form.toRuleSet()) {
-            is Outcome.Err -> rules.error
+        when (val rules = form.toRuleSet()) {
+            is Outcome.Err -> message = rules.error
             is Outcome.Ok -> {
-                val saved = services.appSettings.save(
-                    current.copy(
-                        newDestinationRules = rules.value,
-                        priceJumpPercent = jump.toIntOrNull() ?: current.priceJumpPercent,
-                        joinsPerDay = joins.toIntOrNull() ?: current.joinsPerDay,
-                    ),
-                    owner.id,
+                val wanted = current.copy(
+                    newDestinationRules = rules.value,
+                    priceJumpPercent = jump.toIntOrNull() ?: current.priceJumpPercent,
+                    joinsPerDay = joins.toIntOrNull() ?: current.joinsPerDay,
                 )
-                version++
-                settingsText(saved.problems.values.map { it.name })
+                offUi.run({ services.appSettings.save(wanted, owner.id) }) { saved ->
+                    version++
+                    message = settingsText(saved.problems.values.map { it.name })
+                }
             }
         }
     }) { Text(Strings["settings.save"]) }
@@ -327,6 +335,7 @@ private fun settingsText(problems: List<String>): String = if (problems.isEmpty(
 
 @Composable
 private fun PostsPage(services: AppServices, owner: Person) {
+    val offUi = rememberOffUi(services)
     var version by remember { mutableStateOf(0) }
     val current = remember(version) { services.appSettings.read() }
     var order by remember(version) { mutableStateOf(current.orderLinks) }
@@ -347,18 +356,17 @@ private fun PostsPage(services: AppServices, owner: Person) {
     Field(Strings["posts.template"], template) { template = it }
     Tick(Strings["posts.noSelfApproval"], noSelf) { noSelf = it }
     Button(onClick = {
-        val saved = services.appSettings.save(
-            current.copy(
-                orderLinks = order,
-                supportLink = support,
-                samplePost = sample,
-                defaultTemplateId = template,
-                noSelfApproval = noSelf,
-            ),
-            owner.id,
+        val wanted = current.copy(
+            orderLinks = order,
+            supportLink = support,
+            samplePost = sample,
+            defaultTemplateId = template,
+            noSelfApproval = noSelf,
         )
-        version++
-        message = settingsText(saved.problems.values.map { it.name })
+        offUi.run({ services.appSettings.save(wanted, owner.id) }) { saved ->
+            version++
+            message = settingsText(saved.problems.values.map { it.name })
+        }
     }) { Text(Strings["settings.save"]) }
     message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
 }
@@ -367,6 +375,7 @@ private fun PostsPage(services: AppServices, owner: Person) {
 
 @Composable
 private fun AiPage(services: AppServices, owner: Person) {
+    val offUi = rememberOffUi(services)
     var version by remember { mutableStateOf(0) }
     val current = remember(version) { services.appSettings.read() }
     var model by remember(version) { mutableStateOf(current.ollamaModel) }
@@ -375,9 +384,11 @@ private fun AiPage(services: AppServices, owner: Person) {
     Text(Strings["ai.help"], style = MaterialTheme.typography.bodySmall)
     Field(Strings["ai.ollamaModel"], model) { model = it }
     Button(onClick = {
-        val saved = services.appSettings.save(current.copy(ollamaModel = model), owner.id)
-        version++
-        message = settingsText(saved.problems.values.map { it.name })
+        val wanted = current.copy(ollamaModel = model)
+        offUi.run({ services.appSettings.save(wanted, owner.id) }) { saved ->
+            version++
+            message = settingsText(saved.problems.values.map { it.name })
+        }
     }) { Text(Strings["settings.save"]) }
     listOf(WriterSetup.GEMINI, WriterSetup.CLAUDE).forEach { provider -> KeyRow(services, owner, provider) { message = it } }
     message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
@@ -387,7 +398,10 @@ private fun AiPage(services: AppServices, owner: Person) {
 @Composable
 private fun KeyRow(services: AppServices, owner: Person, provider: String, onMessage: (String) -> Unit) {
     val name = SecretName.cloudAiKey(provider)
-    var saved by remember { mutableStateOf((services.secrets.get(name) as? Outcome.Ok)?.value != null) }
+    val offUi = rememberOffUi(services)
+    var saved by remember { mutableStateOf(false) }
+    // DPAPI work stays off the UI thread, even only to say whether a key is saved.
+    LaunchedEffect(name) { saved = withContext(services.io) { (services.secrets.get(name) as? Outcome.Ok)?.value != null } }
     var typed by remember { mutableStateOf("") }
     Text(Strings["ai.key.$provider"], style = MaterialTheme.typography.titleSmall)
     Text(if (saved) Strings["ai.key.saved"] else Strings["ai.key.none"], style = MaterialTheme.typography.bodySmall)
@@ -401,18 +415,24 @@ private fun KeyRow(services: AppServices, owner: Person, provider: String, onMes
             modifier = Modifier.width(360.dp),
         )
         Button(enabled = typed.isNotEmpty(), onClick = {
-            val ok = services.secrets.put(name, Secret.of(typed)) is Outcome.Ok
+            val value = typed
             typed = ""
-            if (ok) services.audit.append(owner.id, "ai.key_saved", provider)
-            saved = saved || ok
-            onMessage(if (ok) Strings["ai.key.done"] else Strings["ai.key.failed"])
+            offUi.run({
+                (services.secrets.put(name, Secret.of(value)) is Outcome.Ok).also { ok ->
+                    if (ok) services.audit.append(owner.id, "ai.key_saved", provider)
+                }
+            }) { ok ->
+                saved = saved || ok
+                onMessage(if (ok) Strings["ai.key.done"] else Strings["ai.key.failed"])
+            }
         }) { Text(Strings["ai.key.save"]) }
         if (saved) {
             TextButton(onClick = {
-                if (services.secrets.delete(name) is Outcome.Ok) {
-                    services.audit.append(owner.id, "ai.key_removed", provider)
-                    saved = false
-                }
+                offUi.run({
+                    (services.secrets.delete(name) is Outcome.Ok).also { ok ->
+                        if (ok) services.audit.append(owner.id, "ai.key_removed", provider)
+                    }
+                }) { ok -> if (ok) saved = false }
             }) { Text(Strings["ai.key.remove"]) }
         }
     }
@@ -422,6 +442,7 @@ private fun KeyRow(services: AppServices, owner: Person, provider: String, onMes
 
 @Composable
 private fun GlossaryPage(services: AppServices, owner: Person) {
+    val offUi = rememberOffUi(services)
     var language by remember { mutableStateOf(LaunchLanguages.ALL[1].code) }
     var version by remember { mutableStateOf(0) }
     val terms = remember(language, version) { services.texts.glossary(language) }
@@ -438,8 +459,8 @@ private fun GlossaryPage(services: AppServices, owner: Person) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(t)
                 TextButton(onClick = {
-                    services.texts.removeTerm(language, t, k, owner.id)
-                    version++
+                    val lang = language
+                    offUi.run({ services.texts.removeTerm(lang, t, k, owner.id) }) { version++ }
                 }) { Text(Strings["glossary.remove"]) }
             }
         }
@@ -448,9 +469,9 @@ private fun GlossaryPage(services: AppServices, owner: Person) {
         Field(Strings["glossary.term"], term) { term = it.take(MAX_TERM) }
         GlossaryKind.entries.forEach { k -> Choice(Strings["glossary.${k.name}"], kind == k) { kind = k } }
         Button(enabled = term.isNotBlank(), onClick = {
-            services.texts.addTerm(language, term, kind, owner.id)
+            val (lang, words, k) = Triple(language, term, kind)
             term = ""
-            version++
+            offUi.run({ services.texts.addTerm(lang, words, k, owner.id) }) { version++ }
         }) { Text(Strings["glossary.add"]) }
     }
 }
@@ -464,14 +485,17 @@ fun AuditSection(services: AppServices, person: Person) {
     if (!TeamPermissions.allows(person, Action.VIEW_AUDIT, overrides)) return
     val entries = remember { services.audit.recent(AUDIT_SHOWN) }
     var message by remember { mutableStateOf<String?>(null) }
+    val offUi = rememberOffUi(services)
     if (TeamPermissions.allows(person, Action.EXPORT_AUDIT, overrides)) {
         OutlinedButton(onClick = {
             val target = chooseCsvFile() ?: return@OutlinedButton
-            message = runCatching {
-                Files.writeString(target, AuditCsv.write(services.audit.all()))
-                services.audit.append(person.id, "audit.exported", "audit_log", target.fileName.toString())
-                Strings.format("audit.exported", target.toString())
-            }.getOrElse { Strings["audit.exportFailed"] }
+            offUi.run({
+                runCatching {
+                    Files.writeString(target, AuditCsv.write(services.audit.all()))
+                    services.audit.append(person.id, "audit.exported", "audit_log", target.fileName.toString())
+                    Strings.format("audit.exported", target.toString())
+                }.getOrElse { Strings["audit.exportFailed"] }
+            }) { message = it }
         }) { Text(Strings["audit.export"]) }
     }
     message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }

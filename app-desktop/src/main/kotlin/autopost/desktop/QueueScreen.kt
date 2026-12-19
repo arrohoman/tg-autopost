@@ -47,6 +47,7 @@ import autopost.core.domain.TeamPermissions
 import autopost.pipeline.Preview
 import autopost.pipeline.QueueItem
 import autopost.pipeline.ReadyError
+import autopost.pipeline.ReadyPostService
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.nio.file.Path
@@ -120,13 +121,19 @@ fun QueueSection(approvals: Approvals, services: AppServices, person: Person) {
         Text(Strings["queue.keys"], style = MaterialTheme.typography.bodySmall)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(enabled = !busy, onClick = {
-                run { Strings.format("queue.refreshed", withContext(services.io) { service.refresh(person.id) }) }
+                run {
+                    when (val r = withContext(services.io) { service.refreshFor(person) }) {
+                        is Outcome.Ok -> Strings.format("queue.refreshed", r.value)
+                        is Outcome.Err -> errorText(r.error)
+                    }
+                }
             }) { Text(Strings["queue.refresh"]) }
             if (can(Action.EDIT)) {
                 OutlinedButton(enabled = !busy, onClick = {
                     run {
-                        val report = approvals.postTexts.draftMissing(person.id)
-                        withContext(services.io) { service.refresh(person.id) }
+                        val report = withContext(services.io) {
+                            approvals.postTexts.draftMissing(person.id).also { service.refresh(person.id) }
+                        }
                         Strings.format("queue.drafted", report.drafted, report.failed.size)
                     }
                 }) { Text(Strings["queue.draftMissing"]) }
@@ -134,6 +141,7 @@ fun QueueSection(approvals: Approvals, services: AppServices, person: Person) {
         }
         message?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
         if (items.isEmpty()) Text(Strings["queue.empty"])
+        PausedProducts(service, services, person, version) { version++ }
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Column(modifier = Modifier.width(300.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 items.forEach { item -> QueueRow(item, item.post.id == selected) { selected = item.post.id } }
@@ -186,7 +194,7 @@ fun QueueSection(approvals: Approvals, services: AppServices, person: Person) {
             if (id != null) {
                 run {
                     if (redraft) {
-                        when (val r = service.redraft(id, person, note)) {
+                        when (val r = withContext(services.io) { service.redraft(id, person, note) }) {
                             is Outcome.Ok -> Strings["queue.redraft.done"]
                             is Outcome.Err -> errorText(r.error)
                         }
@@ -203,6 +211,22 @@ fun QueueSection(approvals: Approvals, services: AppServices, person: Person) {
             }
         }
         null -> Unit
+    }
+}
+
+/** Products whose posting someone paused from the bot, each with Resume for those allowed to pause. */
+@Composable
+private fun PausedProducts(service: ReadyPostService, services: AppServices, person: Person, version: Int, onChanged: () -> Unit) {
+    val offUi = rememberOffUi(services)
+    var paused by remember { mutableStateOf(emptyList<autopost.core.data.CatalogProduct>()) }
+    LaunchedEffect(version, person) { paused = withContext(services.io) { service.pausedProducts(person) } }
+    if (paused.isEmpty()) return
+    Text(Strings["queue.paused"], style = MaterialTheme.typography.titleSmall)
+    paused.forEach { p ->
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(p.title)
+            TextButton(onClick = { offUi.run({ service.resumeProduct(p.id, person) }) { onChanged() } }) { Text(Strings["queue.resume"]) }
+        }
     }
 }
 
@@ -391,6 +415,7 @@ private fun errorText(error: ReadyError): String = when (error) {
     is ReadyError.Blocked -> Strings.format("queue.error.blocked", error.warnings.joinToString("; ") { Strings["warning.${it.name}"] })
     ReadyError.RedraftNeedsWordsReason -> Strings["queue.error.redraftReason"]
     is ReadyError.Words -> Strings.format("queue.error.words", error.error.toString())
+    ReadyError.ProductNotPostable -> Strings["queue.error.notPostable"]
 }
 
 private fun batchText(results: Map<Long, Outcome<*, ReadyError>>): String =

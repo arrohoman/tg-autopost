@@ -105,14 +105,19 @@ class CommunityServiceTest {
         communities.refresh(account)
         val id = communities.destinations.value.single().id
         val auto = RuleSet(approvalMode = ApprovalMode.AUTO_FROM_TEMPLATES)
-        assertEquals(null, communities.saveRules(id, auto))
+        assertEquals(RulesSave.AutoApproveOwnerOnly, communities.saveRules(id, auto))
         assertEquals(null, communities.savePreset("auto", auto))
         assertEquals(ApprovalMode.EVERY_POST, communities.rules(id)?.effective?.approvalMode)
-        assertTrue(communities.saveRules(id, RuleSet(maxPostsPerWeek = 3)) != null)
+        assertIs<RulesSave.Saved>(communities.saveRules(id, RuleSet(maxPostsPerWeek = 3)))
         assertTrue(services.audit.recent(5).any { it.action == "rules.saved" && it.actor == "member:1" })
         person = Person.owner()
-        assertTrue(communities.saveRules(id, auto) != null)
+        assertIs<RulesSave.Saved>(communities.saveRules(id, auto))
         assertEquals(ApprovalMode.AUTO_FROM_TEMPLATES, communities.rules(id)?.effective?.approvalMode)
+        // Where the owner turned it on, a moderator can still change the pace; the form carries the owner's choice.
+        person = Person("member:1", "Mo", Role.MODERATOR)
+        assertIs<RulesSave.Saved>(communities.saveRules(id, auto.copy(maxPostsPerWeek = 2)))
+        assertEquals(2, communities.rules(id)?.effective?.maxPostsPerWeek)
+        assertEquals(RulesSave.NotFound, communities.saveRules(9_999, RuleSet()))
     }
 
     @Test

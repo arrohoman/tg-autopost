@@ -8,6 +8,7 @@ import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.readBytes
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -45,8 +46,8 @@ class MigrationTest {
         db.use {
             val report = checkNotNull(it.migration)
             assertEquals(1L, report.from)
-            assertEquals(9L, report.to)
-            assertEquals(9L, EncryptedDatabase.userVersion(it.driver))
+            assertEquals(10L, report.to)
+            assertEquals(10L, EncryptedDatabase.userVersion(it.driver))
             assertEquals(listOf("v1.row"), AuditLog(it.database, clock).recent().map { e -> e.action })
             assertEquals("5", it.database.settingsQueries.get("join.daily_limit").executeAsOne())
             assertFalse(PinLock(it.database, clock, AuditLog(it.database, clock), iterations = 1_000).isPinSet())
@@ -85,7 +86,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(2L, report.from)
-            assertEquals(9L, report.to)
+            assertEquals(10L, report.to)
             assertEquals("autopost-v2-20261218T100000Z.db", report.backup.fileName.toString())
             assertEquals(listOf("Old account"), db.database.accountQueries.selectActive().executeAsList().map { it.label })
             assertEquals(
@@ -117,7 +118,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(4L, report.from)
-            assertEquals(9L, report.to)
+            assertEquals(10L, report.to)
             assertEquals("autopost-v4-20261218T100000Z.db", report.backup.fileName.toString())
             assertEquals(listOf("Old account"), db.database.accountQueries.selectActive().executeAsList().map { it.label })
             assertEquals(emptyList(), db.database.productQueries.allSources().executeAsList())
@@ -142,7 +143,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(5L, report.from)
-            assertEquals(9L, report.to)
+            assertEquals(10L, report.to)
             assertEquals("autopost-v5-20261218T100000Z.db", report.backup.fileName.toString())
             assertEquals(1, db.database.productQueries.allSources().executeAsList().size)
             assertEquals(null, db.database.imageQueries.latestTemplate("any").executeAsOneOrNull())
@@ -161,7 +162,7 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(7L, report.from)
-            assertEquals(9L, report.to)
+            assertEquals(10L, report.to)
             val member = db.database.teamMemberQueries.all().executeAsList().single()
             assertEquals("Rina", member.display_name)
             assertEquals(null, member.pin_hash, "nobody gets a PIN they did not type")
@@ -182,9 +183,65 @@ class MigrationTest {
         openOk(f, key, clock).use { db ->
             val report = checkNotNull(db.migration)
             assertEquals(8L, report.from)
-            assertEquals(9L, report.to)
+            assertEquals(10L, report.to)
             assertEquals("Rina", db.database.teamMemberQueries.all().executeAsList().single().display_name)
             assertEquals(emptyList(), db.database.botQueries.allPairings().executeAsList())
+        }
+    }
+
+    @Test
+    fun `v9 to v10 keeps ready posts, their decisions and bot previews, and lets stale content be frozen again`() {
+        val f = files(dir)
+        val key = newKey()
+        makeOld(f, key, version = 9)
+        EncryptedDatabase.connect(f.database, key).also {
+            it.execute(
+                null,
+                "INSERT INTO product_source (kind, location, host, product_type, created_at_ms) " +
+                    "VALUES ('WEBSITE', 'https://shop.example/', 'shop.example', 'GAME_COINS', 1)",
+                0,
+            )
+            it.execute(
+                null,
+                "INSERT INTO product (source_id, external_id, title, description, image_url, link, product_type, state, in_stock, " +
+                    "content_hash, offer_hash, created_at_ms, updated_at_ms) " +
+                    "VALUES (1, 'a', 'Coins', '', '', '', 'GAME_COINS', 'ACTIVE', 1, 'p', 'o', 1, 1)",
+                0,
+            )
+            it.execute(
+                null,
+                "INSERT INTO post_text (product_id, language, version, text, back_translation, content_hash, state, writer, " +
+                    "created_at_ms) " +
+                    "VALUES (1, 'es', 1, 'Hola {price}', 'Hi {price}', 'p', 'APPROVED', 'fake', 1)",
+                0,
+            )
+            it.execute(
+                null,
+                "INSERT INTO ready_post (product_id, language, post_text_id, content_hash, state, created_at_ms, decided_by, " +
+                    "decided_at_ms) " +
+                    "VALUES (1, 'es', 1, 'h1', 'STALE', 1, 'owner', 2)",
+                0,
+            )
+            it.execute(
+                null,
+                "INSERT INTO decision_event (at_ms, actor, kind, ready_post_id, post_text_id, product_id, language) " +
+                    "VALUES (2, 'owner', 'APPROVED', 1, 1, 1, 'es')",
+                0,
+            )
+            it.close()
+        }
+        openOk(f, key, clock).use { db ->
+            assertEquals(9L, checkNotNull(db.migration).from)
+            val q = db.database.readyPostQueries
+            assertEquals("owner", q.byId(1).executeAsOne().decided_by)
+            assertEquals(1, q.eventsFor(1).executeAsList().size)
+            // The same content again, now that the old post is stale: allowed.
+            q.insertPost(1, "es", 1, null, null, null, "h1", 3)
+            assertEquals(2, q.forProduct(1).executeAsList().size)
+            // Not twice while live.
+            assertFailsWith<java.sql.SQLException> { q.insertPost(1, "es", 1, null, null, null, "h1", 4) }
+            // Who decided and when is locked once decided.
+            assertFailsWith<java.sql.SQLException> { db.driver.execute(null, "UPDATE ready_post SET decided_by = 'x' WHERE id = 1", 0) }
         }
     }
 
@@ -207,6 +264,8 @@ class MigrationTest {
         makeOld(migratedFromV7, key, version = 7)
         val migratedFromV8 = files(dir.resolve("m8"))
         makeOld(migratedFromV8, key, version = 8)
+        val migratedFromV9 = files(dir.resolve("m9"))
+        makeOld(migratedFromV9, key, version = 9)
         val fresh = files(dir.resolve("f"))
 
         fun schemaOf(f: DatabaseFiles): List<String> = openOk(f, key, clock).use { db ->
@@ -215,7 +274,9 @@ class MigrationTest {
                 .map {
                     it.replace(Regex("--[^\\n]*"), " ").replace(Regex("\\s+"), " ")
                         // ALTER TABLE ADD COLUMN writes "x , y)" where a new table has "x, y )": the same schema.
-                        .replace(Regex(" ?([,()]) ?"), "$1").trim()
+                        .replace(Regex(" ?([,()]) ?"), "$1")
+                        // A renamed table (the v10 rebuild) is written with its name in quotes: the same schema.
+                        .replace("\"", "").trim()
                 }
         }
         val expected = schemaOf(fresh)
@@ -227,5 +288,6 @@ class MigrationTest {
         assertEquals(expected, schemaOf(migratedFromV6))
         assertEquals(expected, schemaOf(migratedFromV7))
         assertEquals(expected, schemaOf(migratedFromV8))
+        assertEquals(expected, schemaOf(migratedFromV9))
     }
 }
