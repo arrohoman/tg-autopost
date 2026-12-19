@@ -2,6 +2,7 @@ package autopost.desktop
 
 import autopost.core.logging.LogChannel
 import autopost.scheduler.DryRunSender
+import autopost.scheduler.LiveAccess
 import autopost.scheduler.RoutingSender
 import autopost.scheduler.Scheduler
 import autopost.scheduler.SchedulerPlaces
@@ -48,7 +49,7 @@ class SchedulerRunner(private val services: AppServices, telegram: TelegramServi
             settings = { services.appSettings.read() },
             captionLimit = { telegram?.captionLimit() ?: autopost.core.domain.PreviewRules.TELEGRAM_CAPTION_LIMIT },
             log = { log.info(it) },
-            mayGoLive = { account -> gate.mayGoLive(account) },
+            live = LiveAccess(mayGoLive = { account -> gate.mayGoLive(account) }, sessionReady = { account -> gate.sessionReady(account) }),
             alert = { text ->
                 log.warn(text)
                 alertOwner(text)

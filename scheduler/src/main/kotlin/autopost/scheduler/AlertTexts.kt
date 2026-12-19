@@ -12,4 +12,10 @@ object AlertTexts {
         "\"$title\" does not allow photos. The post is held; decide in the app whether to send the words alone."
 
     fun sendFailed(title: String, detail: String) = "A post to \"$title\" could not be sent ($detail). It is held for you in the app."
+
+    fun notConnected(title: String) =
+        "A live post to \"$title\" is held: the account's Telegram session is not connected. Check the account, then plan it again."
+
+    fun notConfirmed(title: String) =
+        "A post to \"$title\" could not be confirmed in the chat. It is held; look in the group before planning it again."
 }

@@ -271,7 +271,10 @@ object TemplateWords {
         return Outcome.Ok(
             boxes.map { box ->
                 when (val text = (box as? JsonObject)?.get("text")) {
-                    is JsonPrimitive -> text.content
+                    // One text for every language holds only placeholders, numbers and signs. Real words in it are English
+                    // and are never drawn on a post in another language (Sprint 10 review).
+                    is JsonPrimitive -> text.content.takeIf { language == ENGLISH || !hasWords(it) }
+                        ?: return Outcome.Err(ImageError.TemplateWordsMissing(language))
                     is JsonObject -> (text[language] as? JsonPrimitive)?.content
                         ?: return Outcome.Err(ImageError.TemplateWordsMissing(language))
                     else -> return Outcome.Err(ImageError.BadTemplate("a box has no text"))
@@ -309,6 +312,10 @@ object TemplateWords {
     }
 
     private val NAMED = Regex("""\{([a-z_]+)\}""")
+    private const val ENGLISH = "en"
+
+    /** Whether [text] has letters outside its {placeholders}: words that belong to one language. */
+    fun hasWords(text: String): Boolean = NAMED.replace(text, " ").any { it.isLetter() }
 
     /** The layout with every box's text in [language] only, as the helper reads it. */
     fun resolve(layout: JsonObject, language: String): Outcome<JsonObject, ImageError> {

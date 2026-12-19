@@ -95,6 +95,7 @@ class SendingTest {
     @Test
     fun `a refused send that waits goes back to the queue, and nothing else does`() {
         assertTrue(PostStates.machine.canMove(PostState.SENDING, PostState.QUEUED))
+        assertTrue(PostStates.machine.canMove(PostState.FILLED, PostState.QUEUED), "slow mode seen before the send: a wait")
         assertFalse(PostStates.machine.canMove(PostState.SENT, PostState.QUEUED))
         assertFalse(PostStates.machine.canMove(PostState.UNKNOWN, PostState.QUEUED), "an unknown send is checked, never queued again")
     }

@@ -65,18 +65,27 @@ class SchedulerStores(
 /** Where posts go: the destinations, and the accounts' health (a paused account sends nothing). */
 class SchedulerPlaces(val destinations: DestinationRepository, val health: AccountHealthRepository)
 
+/**
+ * [mayGoLive]: whether this account may really send (a release build not forced into dry run, or a dev build on
+ * Telegram's test environment); a post goes live only if this and its destination's live switch both say so.
+ * [sessionReady]: whether the account's Telegram session is connected now; a live post whose session is not ready is held
+ * for a person (NOT_CONNECTED), never quietly sent as a dry run instead.
+ */
+class LiveAccess(val mayGoLive: (accountId: Long) -> Boolean = { false }, val sessionReady: (accountId: Long) -> Boolean = { true })
+
+/** Randomness for gaps, and how often the planner runs: its horizon is a day, so every few hours or less plans all in time. */
+class Pace(val random: Random = Random(), val planEvery: Duration = Scheduler.PLAN_EVERY)
+
 /** The scheduler's settings and seams: the owner's settings, Telegram's caption limit, randomness and the log. */
 class SchedulerSetup(
     val settings: () -> AppSettings,
     /** Telegram's caption limit (from TDLib when connected). */
     val captionLimit: () -> Int = { PreviewRules.TELEGRAM_CAPTION_LIMIT },
-    val random: Random = Random(),
+    /** Randomness for gaps, and how often the planner runs. */
+    val pace: Pace = Pace(),
     val log: (String) -> Unit = {},
-    /**
-     * Whether this account may really send (Sprint 11, guardrail 12): a release build not forced into dry run, or a dev
-     * build on Telegram's test environment. A post goes live only if this and its destination's live switch both say so.
-     */
-    val mayGoLive: (accountId: Long) -> Boolean = { false },
+    /** Whether each account may really send, and whether its session is connected (Sprint 11, guardrail 12). */
+    val live: LiveAccess = LiveAccess(),
     /** Tells the owner something needs them now (the approval bot and the log). */
     val alert: (String) -> Unit = {},
 )
@@ -102,9 +111,11 @@ class Scheduler(
     private val clock: Clock,
 ) {
     private val posts = stores.posts
-    private val random = setup.random
+    private val random = setup.pace.random
+    private val planEvery = setup.pace.planEvery
     private val log = setup.log
-    private val mayGoLive = setup.mayGoLive
+    private val mayGoLive = setup.live.mayGoLive
+    private val sessionReady = setup.live.sessionReady
     private val alert = setup.alert
     private val filler = Filler(stores, images, setup.settings, setup.captionLimit)
 
@@ -119,7 +130,7 @@ class Scheduler(
         expire(now)
         checkUnanswered(now)
         // Planning reads every destination and ready post: every quarter hour is enough (the horizon is a day).
-        val planned = if (Duration.between(lastPlan, now) >= PLAN_EVERY) plan(now).also { lastPlan = now } else 0
+        val planned = if (Duration.between(lastPlan, now) >= planEvery) plan(now).also { lastPlan = now } else 0
         queueNear(now)
         val (sent, held) = sendDue(now)
         return TickReport(planned, sent, held, missed)
@@ -160,8 +171,10 @@ class Scheduler(
             val found = destination?.let { sender.confirm(p, it) }
             when {
                 found == true -> posts.move(p.id, PostState.SENT, "found in the chat", ACTOR)
-                found == false -> posts.move(p.id, PostState.HELD, HoldReason.NOT_CONFIRMED.name, ACTOR)
-                p.stateAt.plus(unknownLimit) <= now -> posts.move(p.id, PostState.HELD, HoldReason.NOT_CONFIRMED.name, ACTOR)
+                found == false || p.stateAt.plus(unknownLimit) <= now -> {
+                    posts.move(p.id, PostState.HELD, HoldReason.NOT_CONFIRMED.name, ACTOR)
+                    alert(AlertTexts.notConfirmed(destination?.title ?: "a group"))
+                }
             }
         }
     }
@@ -285,9 +298,24 @@ class Scheduler(
             is Prepared.Go -> r.destination to r.filled
             is Prepared.Stop -> return end(p, r.end.state, r.end.reason)
         }
+        if (!destination.dryRun && mayGoLive(p.accountId) && !sessionReady(p.accountId)) {
+            alert(AlertTexts.notConnected(destination.title))
+            return end(p, PostState.HELD, HoldReason.NOT_CONNECTED.name)
+        }
+        return fillAndSend(p, destination, filled, now)
+    }
+
+    private suspend fun fillAndSend(p: Post, destination: DestinationView, filled: Filled.Ready, now: Instant): PostState? {
         val ready = markFilled(p, destination, filled) ?: return null
-        preFlight(ready, destination, filled, now)?.let { return end(p, PostState.HELD, it.name) }
-        return send(ready, destination, filled)
+        return when (val check = preFlight(ready, destination, filled, now)) {
+            null -> send(ready, destination, filled)
+            is Check.SlowMode -> {
+                // Slow mode is a wait, as SLOWMODE_WAIT_X is: the group waits in full and the post goes back to the queue.
+                posts.waitDestination(p.destinationId, check.until, ACTOR)
+                end(p, PostState.QUEUED, "slow mode: this group waits until ${check.until}")
+            }
+            is Check.Hold -> end(p, PostState.HELD, check.reason.name)
+        }
     }
 
     /** Filled, with the exact words and image, and whether it goes live; the post as it is now, or null if it moved on. */
@@ -319,9 +347,15 @@ class Scheduler(
         }
     }
 
-    private suspend fun preFlight(p: Post, destination: DestinationView, filled: Filled.Ready, now: Instant): HoldReason? {
-        val chat = sender.chatFacts(p, destination) ?: return HoldReason.NOT_CONNECTED
-        if (filled.image != null && !chat.canSendPhotos) return HoldReason.MEDIA_FORBIDDEN
+    private sealed interface Check {
+        data class Hold(val reason: HoldReason) : Check
+
+        data class SlowMode(val until: Instant) : Check
+    }
+
+    private suspend fun preFlight(p: Post, destination: DestinationView, filled: Filled.Ready, now: Instant): Check? {
+        val chat = sender.chatFacts(p, destination) ?: return Check.Hold(HoldReason.NOT_CONNECTED)
+        if (filled.image != null && !chat.canSendPhotos) return Check.Hold(HoldReason.MEDIA_FORBIDDEN)
         val rules = stores.destinations.rules(destination.id)?.effective
         val facts = PreFlightFacts(
             postingStage = destination.stage == CommunityStage.POSTING,
@@ -333,7 +367,11 @@ class Scheduler(
             destinationPaused = destination.pause != null,
             accountPaused = stores.health.card(p.accountId).pause != null,
         )
-        return PreFlight.check(facts, now)
+        return when (val reason = PreFlight.check(facts, now)) {
+            null -> null
+            HoldReason.SLOW_MODE -> Check.SlowMode(checkNotNull(chat.slowModeUntil))
+            else -> Check.Hold(reason)
+        }
     }
 
     private suspend fun send(p: Post, destination: DestinationView, filled: Filled.Ready): PostState? {
@@ -398,7 +436,12 @@ class Scheduler(
 
     /** Moves a post to [to]: never past a limit. The old post is cancelled and a new one planned (a slot is never edited). */
     fun move(postId: Long, to: Instant, person: Person, overrides: PermissionOverrides): Outcome<Post, ScheduleRefusal> =
-        replan(postId, person, overrides, ScheduleKind.MOVED) { d, schedule -> to.takeIf { Planner.allows(d, schedule, it) } }
+        replan(postId, person, overrides, ScheduleKind.MOVED) { d, schedule ->
+            // Never to a time already passed or too soon to check, and never past what the planner itself would plan.
+            val now = clock.instant()
+            val inWindow = !to.isBefore(now.plus(Planner.LEAD)) && !to.isAfter(now.plus(HORIZON).plus(HORIZON))
+            to.takeIf { inWindow && Planner.allows(d, schedule, it) }
+        }
 
     /** Pushes a post to the next slot after its own that breaks no limit. */
     fun push(postId: Long, person: Person, overrides: PermissionOverrides): Outcome<Post, ScheduleRefusal> =

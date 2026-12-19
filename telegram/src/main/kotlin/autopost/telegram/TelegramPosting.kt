@@ -118,7 +118,14 @@ class TelegramPosting(private val session: TelegramSignIn, private val sendTimeo
             },
         ) as? TdResponse.Ok ?: return null
         val messages = reply.body["messages"] as? JsonArray ?: return null
-        return messages.mapNotNull { it as? JsonObject }.any { PostingFacts.isOurs(it, text, since) }
+        val matches = messages.mapNotNull { it as? JsonObject }.map { PostingFacts.match(it, text, since) }
+        return when {
+            SentMatch.SENT in matches -> true
+            // Still on its way: it may yet arrive, so nothing can be said (the post stays unknown, never sent again).
+            SentMatch.PENDING in matches -> null
+            // A failed local copy is TDLib's alone: it never reached the chat.
+            else -> false
+        }
     }
 
     private suspend fun myId(): Long? = ((client.send(request("getMe")) as? TdResponse.Ok)?.body?.get("id") as? JsonPrimitive)?.longOrNull
@@ -142,6 +149,9 @@ class TelegramPosting(private val session: TelegramSignIn, private val sendTimeo
         const val HISTORY_LIMIT = 30
     }
 }
+
+/** What a message in the chat says about a post being looked for. */
+enum class SentMatch { NO, SENT, PENDING }
 
 /** Reading TDLib's answers about posting. Pure, so it is tested without TDLib. */
 object PostingFacts {
@@ -179,13 +189,23 @@ object PostingFacts {
         }
     }
 
-    fun isOurs(message: JsonObject, text: String, since: Instant): Boolean {
-        if (message["is_outgoing"]?.jsonPrimitive?.contentOrNull != "true") return false
-        val date = message["date"]?.jsonPrimitive?.longOrNull ?: return false
-        if (date < since.epochSecond - CLOCK_SLACK_SECONDS) return false
-        val content = message["content"] as? JsonObject ?: return false
+    /**
+     * Whether [message] is this account's own post of [text] since [since]. Telegram trims the words it keeps, so both
+     * sides are compared trimmed. TDLib keeps a local copy of a message that is still being sent or that failed: the
+     * first is [SentMatch.PENDING] (it may yet arrive), the second never reached the chat ([SentMatch.NO]).
+     */
+    fun match(message: JsonObject, text: String, since: Instant): SentMatch {
+        if (message["is_outgoing"]?.jsonPrimitive?.contentOrNull != "true") return SentMatch.NO
+        val date = message["date"]?.jsonPrimitive?.longOrNull ?: return SentMatch.NO
+        if (date < since.epochSecond - CLOCK_SLACK_SECONDS) return SentMatch.NO
+        val content = message["content"] as? JsonObject ?: return SentMatch.NO
         val words = (if (content.type == "messageText") content["text"] else content["caption"]) as? JsonObject
-        return words?.get("text")?.jsonPrimitive?.contentOrNull == text
+        if (words?.get("text")?.jsonPrimitive?.contentOrNull?.trim() != text.trim()) return SentMatch.NO
+        return when ((message["sending_state"] as? JsonObject)?.type) {
+            null -> SentMatch.SENT
+            "messageSendingStatePending" -> SentMatch.PENDING
+            else -> SentMatch.NO
+        }
     }
 
     private const val CLOCK_SLACK_SECONDS = 120L

@@ -183,6 +183,38 @@ class TelegramPostingTest {
     }
 
     @Test
+    fun `a failed local copy is not a sent post, a pending one cannot be told, and words are compared trimmed`(): Unit = runTest {
+        val now = Instant.parse("2026-12-20T10:00:00Z")
+        fun msg(text: String, state: String?) = obj {
+            put("is_outgoing", true)
+            put("date", now.epochSecond)
+            if (state != null) put("sending_state", obj { put("@type", state) })
+            put(
+                "content",
+                obj {
+                    put("@type", "messageText")
+                    put("text", obj { put("text", text) })
+                },
+            )
+        }
+        val since = now.minusSeconds(60)
+        assertEquals(SentMatch.NO, PostingFacts.match(msg("Hola", "messageSendingStateFailed"), "Hola", since))
+        assertEquals(SentMatch.PENDING, PostingFacts.match(msg("Hola", "messageSendingStatePending"), "Hola", since))
+        assertEquals(SentMatch.SENT, PostingFacts.match(msg("Hola", null), "Hola\n", since))
+        assertEquals(SentMatch.SENT, PostingFacts.match(msg("Hola", null), "  Hola ", since))
+
+        fun historyOf(vararg m: kotlinx.serialization.json.JsonObject) = obj {
+            put("messages", kotlinx.serialization.json.buildJsonArray { m.forEach { add(it) } })
+        }
+        val failed = historyOf(msg("Hola", "messageSendingStateFailed"))
+        val (afterFailure, _) = session { r -> if (r.type == "getChatHistory") TdResponse.Ok(failed) else FakeTdClient.ok() }
+        assertEquals(false, afterFailure.findSent(-100, "Hola", since))
+        val pending = historyOf(msg("Hola", "messageSendingStatePending"))
+        val (onItsWay, _) = session { r -> if (r.type == "getChatHistory") TdResponse.Ok(pending) else FakeTdClient.ok() }
+        assertNull(onItsWay.findSent(-100, "Hola", since))
+    }
+
+    @Test
     fun `chat facts read membership, rights and slow mode`() {
         val member = obj { put("@type", "chatMemberStatusMember") }
         val rights = obj {

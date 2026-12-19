@@ -33,6 +33,17 @@ class TemplateWordsTest {
     }
 
     @Test
+    fun `one text with real words counts for English only, placeholders and numbers count for every language`() {
+        val words = """{"size":[10,10],"boxes":[{"text":"BEST PRICE"}]}"""
+        assertTrue(TemplateWords.hasLanguage(words, "en"))
+        assertFalse(TemplateWords.hasLanguage(words, "es"))
+        assertEquals(Outcome.Err(ImageError.TemplateWordsMissing("ar")), TemplateWords.resolve(parse(words), "ar"))
+        val neutral = """{"size":[10,10],"boxes":[{"text":"{title}"},{"text":"{price} • 500"}]}"""
+        assertTrue(TemplateWords.hasLanguage(neutral, "ar"))
+        assertTrue(TemplateWords.hasLanguage(neutral, "zh"))
+    }
+
+    @Test
     fun `an @name or a link drawn on the image counts as a link, from the template or the product`() {
         assertEquals(false, TemplateWords.showsLink(layout, "es", mapOf("title" to "Coins 500")))
         assertEquals(true, TemplateWords.showsLink(layout, "es", mapOf("title" to "Coins by @shop_bot")))

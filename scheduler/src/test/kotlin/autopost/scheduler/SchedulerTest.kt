@@ -91,8 +91,10 @@ class SchedulerTest {
         val stores = SchedulerStores(posts, readyPosts, texts, products, SchedulerPlaces(destinations, health), images)
         val chat = FakeChat()
         var liveAllowed = false
+        var connected = true
         val alerts = mutableListOf<String>()
         val sender = RoutingSender(DryRunSender(posts, clock), TelegramSender({ chat }, posts, clock, Random(3), pause = {}))
+        var planEvery: Duration = Scheduler.PLAN_EVERY
         var scheduler = newScheduler()
         val productIds = mutableListOf<Long>()
 
@@ -100,7 +102,12 @@ class SchedulerTest {
             stores,
             sender,
             images = null,
-            SchedulerSetup({ settings }, random = Random(7), mayGoLive = { liveAllowed }, alert = { alerts += it }),
+            SchedulerSetup(
+                { settings },
+                pace = Pace(Random(7), planEvery),
+                live = LiveAccess(mayGoLive = { liveAllowed }, sessionReady = { connected }),
+                alert = { alerts += it },
+            ),
             clock,
         )
 
@@ -126,12 +133,14 @@ class SchedulerTest {
         val sources = ProductSources(db.database, clock, audit)
 
         /** [groups] Spanish groups on [accounts] accounts, each allowed and resumed, with links allowed. */
+        private var groupCount = 0L
+
         fun groups(accountsCount: Int, groups: Int, links: Boolean = true): List<Long> {
             val ids = mutableListOf<Long>()
             repeat(accountsCount) { a ->
                 val account = (accounts.add("A$a", "owner") { "telegram/account-$it" } as Outcome.Ok).value.id
                 repeat(groups) { g ->
-                    val chatId = -100_000L - destinations.list().size - 1
+                    val chatId = -100_000L - ++groupCount
                     destinations.sync(
                         account,
                         listOf(JoinedChat(chatId, "G$a-$g", null, CommunityKind.SUPERGROUP)),
@@ -345,7 +354,12 @@ class SchedulerTest {
         withKit {
             product("a")
             val ids = groups(accountsCount = 1, groups = 1, links = false) + groups(accountsCount = 1, groups = 1, links = true)
-            val handle = images.saveTemplate("main", """{"size":[10,10],"boxes":[{"text":"Pide a @shop_bot"}]}""", emptySet(), "owner")
+            val handle = images.saveTemplate(
+                "main",
+                """{"size":[10,10],"boxes":[{"text":{"en":"Order from @shop_bot","es":"Pide a @shop_bot"}}]}""",
+                emptySet(),
+                "owner",
+            )
             settings = settings.copy(defaultTemplateId = handle.id)
             approveAll()
             clock.advance(Scheduler.PLAN_EVERY)
@@ -490,6 +504,64 @@ class SchedulerTest {
 
     // ---- Sprint 11: live sending
 
+    /**
+     * The Sprint 10 acceptance on the whole scheduler (not only the planner): a simulated week, 10 accounts, 500 groups,
+     * half of them live, with a five-hour sleep, a crash mid-send and flood waits. An independent check of what was sent
+     * finds no cap, gap or ceiling breach, no duplicate send key and nothing delivered twice. The full 500 groups take about
+     * ten minutes, so they run with AUTOPOST_LONG_TESTS=1; otherwise the same week runs on 100 groups.
+     */
+    @Test
+    fun `a simulated week on the whole scheduler with 10 accounts and 500 groups breaks no limit`(): Unit = withKit {
+        // The planner runs every two hours here instead of every quarter hour: its horizon is a day, so it still plans
+        // every slot in time, and the week runs in reasonable time on 500 groups.
+        planEvery = Duration.ofHours(2)
+        scheduler = newScheduler()
+        repeat(3) { product("p$it") }
+        val perAccount = if (System.getenv("AUTOPOST_LONG_TESTS") == "1") 50 else 10
+        val ids = groups(accountsCount = 10, groups = perAccount)
+        approveAll()
+        goLive(ids.filterIndexed { i, _ -> i % 2 == 0 })
+        val start = clock.instant()
+        // Five-minute ticks: well inside the 10-minute grace, so no slot is missed for want of a tick.
+        val fiveMinutes = Duration.ofMinutes(5)
+        runUntil(start.plus(Duration.ofDays(2)), fiveMinutes)
+        // Flood waits on a few sends.
+        repeat(3) { chat.next += ChatSendResult.Failed(420, "FLOOD_WAIT_900") }
+        runUntil(start.plus(Duration.ofDays(3)), fiveMinutes)
+        // The PC sleeps five hours.
+        clock.advance(Duration.ofHours(5))
+        runUntil(start.plus(Duration.ofDays(4)), fiveMinutes)
+        // A crash mid-send: the send arrives, its answer is lost, and the app restarts with a new scheduler.
+        chat.deliverOnNoAnswer = true
+        chat.next += ChatSendResult.NoAnswer
+        runUntil(start.plus(Duration.ofDays(4)).plus(Duration.ofHours(12)), fiveMinutes)
+        scheduler = newScheduler()
+        runUntil(start.plus(Duration.ofDays(7)), fiveMinutes)
+
+        // Sent posts close after a day: both count as sent.
+        val sent = posts.between(Instant.EPOCH, Instant.parse("2100-01-01T00:00:00Z"))
+            .filter { it.state == PostState.SENT || it.state == PostState.CLOSED }
+        assertTrue(sent.size > ids.size * 2, "a week of posts was sent: ${sent.size}")
+        assertEquals(sent.size, sent.map { it.sendKey }.toSet().size, "no duplicate send key")
+        // Every live post sent reached its chat exactly once (the crashed send was found, not sent again).
+        assertEquals(sent.count { !it.dryRun }, chat.delivered.size, "nothing reached a chat twice")
+        for ((_, mine) in sent.groupBy { it.destinationId }) {
+            mine.groupBy { it.slot.atZone(ZoneOffset.UTC).toLocalDate() }.values.forEach { assertTrue(it.size <= 1, "posts a day") }
+            mine.groupBy { it.slot.atZone(ZoneOffset.UTC).get(java.time.temporal.IsoFields.WEEK_OF_WEEK_BASED_YEAR) }.values
+                .forEach { assertTrue(it.size <= 4, "posts a week") }
+        }
+        for ((_, mine) in sent.groupBy { it.accountId }) {
+            mine.groupBy { checkNotNull(it.sentAt).atZone(ZoneOffset.UTC).toLocalDate() }.values
+                .forEach { day -> assertTrue(day.map { it.destinationId }.toSet().size <= 20, "groups per account per day") }
+            mine.sortedBy { it.sentAt }.zipWithNext().forEach { (a, b) ->
+                assertTrue(Duration.between(checkNotNull(a.sentAt), checkNotNull(b.sentAt)) >= Duration.ofMinutes(3), "an account's gap")
+            }
+        }
+        // Only live groups reached Telegram.
+        val live = ids.filterIndexed { i, _ -> i % 2 == 0 }.toSet()
+        assertTrue(sent.filter { !it.dryRun }.all { it.destinationId in live })
+    }
+
     private fun Kit.goLive(ids: List<Long>) {
         liveAllowed = true
         ids.forEach { assertTrue(destinations.setLive(it, live = true, "owner")) }
@@ -523,6 +595,55 @@ class SchedulerTest {
         assertEquals("LIVE", posts.sendLog(live.id).single().mode)
         assertEquals(1, chat.delivered.size, "the group still in dry run got no real post")
         assertTrue(today.single { it.destinationId == ids[1] }.dryRun)
+    }
+
+    @Test
+    fun `a live group's post is held, never sent as a dry run, while the account's session is not connected`(): Unit = withKit {
+        product("a")
+        val ids = groups(accountsCount = 1, groups = 2)
+        approveAll()
+        assertTrue(destinations.setLive(ids[0], live = true, "owner"))
+        liveAllowed = true
+        connected = false
+        runUntil(Instant.parse("2026-12-21T21:00:00Z"))
+        assertEquals(emptyList(), chat.delivered)
+        val held = posts.inStates(listOf(PostState.HELD)).single { it.destinationId == ids[0] }
+        assertTrue(posts.sendLog(held.id).isEmpty(), "nothing was written as sent")
+        assertTrue(alerts.any { "not connected" in it })
+        // The group still in dry run goes on as before.
+        assertTrue(sent().single { it.destinationId == ids[1] }.dryRun)
+    }
+
+    @Test
+    fun `slow mode seen before the send makes the group wait in full, then the post goes`(): Unit = withKit {
+        product("a")
+        val ids = groups(accountsCount = 1, groups = 1)
+        approveAll()
+        goLive(ids)
+        val post = firstLivePost()
+        runUntil(post.slot.minusSeconds(30))
+        chat.facts = chat.facts.copy(slowModeUntil = post.slot.plus(Duration.ofMinutes(3)))
+        runUntil(post.slot.plus(Duration.ofMinutes(1)))
+        assertEquals(PostState.QUEUED, posts.byId(post.id)?.state, "a wait, not a hold")
+        assertEquals(0, chat.attempts, "nothing was tried during slow mode")
+        chat.facts = chat.facts.copy(slowModeUntil = null)
+        runUntil(post.slot.plus(Duration.ofMinutes(6)))
+        assertEquals(PostState.SENT, posts.byId(post.id)?.state)
+        assertEquals(1, chat.delivered.size)
+    }
+
+    @Test
+    fun `a post cannot be moved to a time already passed or too soon to check`(): Unit = withKit {
+        product("a")
+        groups(accountsCount = 1, groups = 1)
+        approveAll()
+        runUntil(clock.instant().plus(Duration.ofMinutes(2)))
+        val post = posts.inStates(listOf(PostState.PLANNED)).first()
+        val owner = autopost.core.domain.Person.owner()
+        val none = autopost.core.domain.PermissionOverrides.NONE
+        assertIs<Outcome.Err<*>>(scheduler.move(post.id, clock.instant().minus(Duration.ofHours(1)), owner, none))
+        assertIs<Outcome.Err<*>>(scheduler.move(post.id, clock.instant().plus(Duration.ofMinutes(1)), owner, none))
+        assertIs<Outcome.Err<*>>(scheduler.move(post.id, clock.instant().plus(Duration.ofDays(5)), owner, none))
     }
 
     @Test

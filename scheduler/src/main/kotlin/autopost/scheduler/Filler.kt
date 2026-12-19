@@ -69,7 +69,8 @@ internal class Filler(
         // Words with a link go only where the destination's rules allow links now, whatever they allowed at approval.
         val linksAllowed = stores.destinations.rules(destination.id)?.effective?.linksAllowed == true
         if (usesLink(text.text) && !linksAllowed) return hold(HoldReason.LINK_NOT_ALLOWED)
-        val shown = shownWords(price, text, product) ?: return hold(HoldReason.LINK_NOT_SET)
+        // Telegram trims the words it keeps, so they are trimmed here too: what is saved, sent and looked for in the chat match.
+        val shown = shownWords(price, text, product)?.trim() ?: return hold(HoldReason.LINK_NOT_SET)
         val image = when (val i = image(ready, product, destination)) {
             is ImageStep.Hold -> return hold(i.reason)
             is ImageStep.File -> i.path

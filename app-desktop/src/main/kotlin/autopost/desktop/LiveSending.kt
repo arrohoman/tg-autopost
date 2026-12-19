@@ -35,11 +35,16 @@ class TelegramChatPosting(private val posting: TelegramPosting) : ChatPosting {
 class LiveGate(private val profile: BuildProfile, private val telegram: TelegramService?) {
     fun mayGoLive(): Boolean = LivePolicy.mayGoLive(profile, System.getenv(), onTestDc = telegram?.usesTestDc == true)
 
-    /** For one account: its own session must be on the environment the build allows. */
+    /**
+     * For one account: its own session must be on the environment the build allows. With no session ready this answers
+     * for the build as a whole, and the scheduler holds a live post until the session is back ([sessionReady]).
+     */
     fun mayGoLive(accountId: Long): Boolean {
-        val session = telegram?.readySession(accountId) ?: return false
+        val session = telegram?.readySession(accountId) ?: return mayGoLive()
         return LivePolicy.mayGoLive(profile, System.getenv(), onTestDc = session.onTestDc)
     }
+
+    fun sessionReady(accountId: Long): Boolean = telegram?.readySession(accountId) != null
 }
 
 /**

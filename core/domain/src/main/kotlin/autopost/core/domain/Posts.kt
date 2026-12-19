@@ -35,6 +35,7 @@ object PostStates {
         allow(PostState.PLANNED, PostState.QUEUED, because = "its slot is near")
         allow(PostState.QUEUED, PostState.FILLED, because = "price, stock, link and image were filled at send time")
         allow(PostState.FILLED, PostState.SENDING, because = "the pre-flight check passed")
+        allow(PostState.FILLED, PostState.QUEUED, because = "the group's slow mode is on: it waits in full, nothing was sent")
         allow(PostState.SENDING, PostState.SENT, because = "the sender confirmed it")
         allow(PostState.SENDING, PostState.FAILED, because = "the sender reported an error")
         allow(PostState.SENDING, PostState.UNKNOWN, because = "no answer came (a crash or a time-out)")
