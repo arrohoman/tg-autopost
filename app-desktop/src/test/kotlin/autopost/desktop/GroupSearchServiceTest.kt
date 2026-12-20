@@ -48,12 +48,13 @@ class GroupSearchServiceTest {
     private lateinit var telegram: TelegramService
     private val finder = FakeFinder()
     private var person: Person = Person.owner()
+    private var releaseBuild = true
 
     private fun setUp(): GroupSearchService {
         services = (startUp(AppPaths(dir), clock, TestProtector()) as StartupResult.Ready).services
         telegram = TelegramService(BuildProfile.DEV, AppPaths(dir).telegram, services, "0.0.1", { Outcome.Ok(engine) })
         telegram.apiKeys.save("12345", "0123456789abcdef0123456789abcdef")
-        return GroupSearchService(services, telegram, { person }) { finder }
+        return GroupSearchService(services, telegram, { person }, { finder }) { releaseBuild }
     }
 
     @AfterTest
@@ -181,6 +182,17 @@ class GroupSearchServiceTest {
         assertIs<Outcome.Err<*>>(service.sendAdminRequest(ids[2], "@admin", "Hello"))
         assertTrue(services.health.isPaused(account))
         assertEquals(Outcome.Err(FindProblem.AccountPaused), service.sendAdminRequest(ids[1], "@admin", "Hello"))
+    }
+
+    @Test
+    fun `a test build never sends an admin request`(): Unit = runBlocking {
+        val service = setUp()
+        val account = signedInAccount()
+        assertEquals(Outcome.Ok(JoinOutcome.JOINED), service.join(account, group()))
+        val id = services.destinations.list(account).single().id
+        releaseBuild = false
+        assertEquals(Outcome.Err(FindProblem.DryRunBuild), service.sendAdminRequest(id, "@admin", "Hello"))
+        assertTrue(finder.calls.none { it.startsWith("admin") })
     }
 
     @Test

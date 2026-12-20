@@ -1,0 +1,22 @@
+PRIVACY NOTICE (DRAFT, to be reviewed by the owner before release)
+
+What the program keeps, and where
+- Everything stays on this computer: products, post texts, groups, permission records, the schedule, results of your
+  posts, the inbox and contacts. The database is encrypted; its key is protected by Windows for your Windows account.
+- Secrets (Telegram API keys, the approval bot token, AI keys, the backup password) are protected by Windows (DPAPI).
+- Backups are encrypted with your backup password and saved in the folder you choose. Telegram sessions are never in a
+  backup.
+
+Telegram
+- The program talks to Telegram through the official Telegram API, signed in with your own accounts, to post, read the
+  results of your own posts, and read replies to your posts and private messages sent to your accounts.
+- Buyer messages and contacts stay on this computer. Delete a contact when they ask: everything they sent goes with it.
+- No Telegram data is ever used to train or fine-tune any AI model.
+
+AI
+- Post drafts are written by an AI model: one on this computer (Ollama) or, only if you add a key, a cloud service you
+  choose. Only product details are sent to it, never buyer messages or group members.
+
+Support bundles
+- A support bundle holds the program's logs and a short description of the install, with secrets, phone numbers and
+  message texts removed. It is only sent if you send it.

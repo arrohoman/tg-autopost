@@ -1,0 +1,16 @@
+THIRD-PARTY NOTICES
+
+This program includes the following open-source software. Each is used under its own licence; full licence texts are
+available from each project.
+
+- Kotlin standard library, kotlinx.coroutines, kotlinx.serialization (JetBrains) - Apache License 2.0
+- Compose Multiplatform, Material 3 for Compose (JetBrains, Google) - Apache License 2.0
+- SQLDelight (Cash App) - Apache License 2.0
+- sqlite-jdbc with SQLite3 Multiple Ciphers (Willena; SQLite is in the public domain) - Apache License 2.0 / MIT
+- TDLib, the Telegram Database Library (Telegram) - Boost Software License 1.0
+- JNA, Java Native Access - Apache License 2.0 (or LGPL 2.1)
+- Anthropic Java SDK - MIT License
+- Eclipse Temurin Java runtime (Eclipse Adoptium) - GNU GPL v2 with the Classpath Exception
+- Noto fonts (Google), when shipped - SIL Open Font License 1.1
+- Python and its packages (requests, beautifulsoup4, lxml, feedparser, Pillow, lingua), when shipped - their own licences
+  (PSF, Apache 2.0, BSD, MIT, HPND)

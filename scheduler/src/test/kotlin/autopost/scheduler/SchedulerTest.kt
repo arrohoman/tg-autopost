@@ -685,10 +685,14 @@ class SchedulerTest {
         val ids = groups(accountsCount = 1, groups = 2)
         approveAll()
         assertTrue(destinations.setLive(ids[0], live = true, "owner"))
-        liveAllowed = false // a dev build off the test DC: nothing is live
+        liveAllowed = false // a dev build, or setup not finished: nothing goes for real
         runUntil(Instant.parse("2026-12-21T21:00:00Z"))
         assertEquals(emptyList(), chat.delivered)
-        assertTrue(sent().all { p -> posts.sendLog(p.id).single().mode == "DRY_RUN" && p.dryRun })
+        assertTrue(sent().all { p -> posts.sendLog(p.id).single().mode == "DRY_RUN" && p.dryRun && p.destinationId == ids[1] })
+        // The live group's post is held and the owner told, never used up as a dry run.
+        val held = posts.inStates(listOf(PostState.HELD)).single { it.destinationId == ids[0] }
+        assertEquals(HoldReason.LIVE_OFF.name, held.reason)
+        assertTrue(alerts.any { "may not send for real" in it })
 
         liveAllowed = true
         runUntil(Instant.parse("2026-12-22T21:00:00Z"))

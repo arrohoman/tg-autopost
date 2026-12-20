@@ -29,11 +29,25 @@ class TelegramChatPosting(private val posting: TelegramPosting) : ChatPosting {
 }
 
 /**
- * Whether this install may send for real at all (guardrail 12): only a release build, and not with AUTOPOST_DRY_RUN=1. A
- * dev build never goes live. The owner's Go live switch per destination comes on top of this.
+ * Whether this install may send for real at all (guardrail 12): only a release build, not with AUTOPOST_DRY_RUN=1, and
+ * only once the first-run checklist passes. A dev build never goes live. The owner's Go live switch per destination comes
+ * on top of this.
  */
-class LiveGate(private val profile: BuildProfile, private val telegram: TelegramService?) {
-    fun mayGoLive(): Boolean = LivePolicy.mayGoLive(profile, System.getenv())
+class LiveGate(
+    private val profile: BuildProfile,
+    private val telegram: TelegramService?,
+    /** The process environment (AUTOPOST_DRY_RUN); tests pass their own. */
+    private val environment: () -> Map<String, String> = { System.getenv() },
+    /** The first-run checklist (Sprint 14): posting for real stays off until every item passes. */
+    private val checklistComplete: () -> Boolean = { false },
+) {
+    fun mayGoLive(): Boolean = buildMaySend() && checklistComplete()
+
+    /**
+     * Whether a message a person writes (an admin request, an inbox answer) may go out for real: a release build only
+     * (guardrail 12, owner 2026-12-20). The setup checklist is about posting, so it does not hold these back.
+     */
+    fun buildMaySend(): Boolean = LivePolicy.mayGoLive(profile, environment())
 
     /** The same answer for every account: it depends on the build alone. */
     @Suppress("UnusedParameter") // The scheduler asks per account; the answer is the build's.

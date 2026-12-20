@@ -50,7 +50,7 @@ private enum class InboxTab { MESSAGES, CONTACTS }
  */
 @Composable
 fun InboxSection(services: AppServices, telegram: TelegramService, person: Person, gate: LiveGate) {
-    val service = remember(person) { InboxService(services, telegram, { person }) { gate.mayGoLive() } }
+    val service = remember(person) { InboxService(services, telegram, { person }) { gate.buildMaySend() } }
     var tab by remember { mutableStateOf(InboxTab.MESSAGES) }
     var version by remember { mutableStateOf(0) }
     var items by remember { mutableStateOf(emptyList<InquiryView>()) }

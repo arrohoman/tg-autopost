@@ -54,7 +54,7 @@ import java.awt.Frame
 import java.nio.file.Files
 import java.nio.file.Path
 
-private enum class SettingsPage { TEAM, PERMISSIONS, DEFAULTS, POSTS, AI, GLOSSARY, BOT }
+private enum class SettingsPage { SETUP, TEAM, PERMISSIONS, DEFAULTS, POSTS, AI, GLOSSARY, BOT, BACKUPS }
 
 /**
  * The owner's Settings (PLAN.md Sprint 8): the team and their PINs, the permission table per role and per person, the
@@ -62,12 +62,19 @@ private enum class SettingsPage { TEAM, PERMISSIONS, DEFAULTS, POSTS, AI, GLOSSA
  * glossary. Every change is in the audit log. Only the owner sees this tab, and each save checks again.
  */
 @Composable
-fun SettingsSection(services: AppServices, person: Person, ownerPinSet: Boolean, bot: BotRunner?, onChanged: () -> Unit) {
+internal fun SettingsSection(
+    services: AppServices,
+    person: Person,
+    ownerPinSet: Boolean,
+    bot: BotRunner?,
+    install: InstallParts,
+    onChanged: () -> Unit,
+) {
     if (!TeamPermissions.allows(person, Action.EDIT_SETTINGS, PermissionOverrides.NONE)) {
         Text(Strings["refusal.OWNER_ONLY"])
         return
     }
-    var page by remember { mutableStateOf(SettingsPage.TEAM) }
+    var page by remember { mutableStateOf(SettingsPage.SETUP) }
     val pages = SettingsPage.entries.filter { it != SettingsPage.BOT || bot != null }
     ScrollingColumn(spacing = 16.dp) {
         PageHeader(Strings["tabs.settings"], Strings["settings.subtitle"])
@@ -81,10 +88,15 @@ fun SettingsSection(services: AppServices, person: Person, ownerPinSet: Boolean,
                 SettingsPage.AI -> AiPage(services, person)
                 SettingsPage.GLOSSARY -> GlossaryPage(services, person)
                 SettingsPage.BOT -> if (bot != null) BotPage(services, person, bot)
+                SettingsPage.SETUP -> SetupPage(services, person, install.paths, install.telegram)
+                SettingsPage.BACKUPS -> BackupsPage(services, person, install.paths)
             }
         }
     }
 }
+
+/** What the Setup and Backups pages need from the running app. */
+internal class InstallParts(val paths: AppPaths, val telegram: TelegramService?)
 
 // ---- team
 

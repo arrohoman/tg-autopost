@@ -157,6 +157,8 @@ class WriterSetupTest {
             values.remove(name)
             return Outcome.Ok(Unit)
         }
+
+        override fun names(): List<autopost.core.secrets.SecretName> = values.keys.toList()
     }
 
     @Test

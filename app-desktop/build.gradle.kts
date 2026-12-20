@@ -91,12 +91,15 @@ compose.desktop {
             targetFormats(TargetFormat.Msi)
             appResourcesRootDir.set(tdlibResources)
             // From `suggestRuntimeModules`. java.sql is needed by the database driver.
-            modules("java.instrument", "java.sql", "jdk.unsupported")
+            // jdk.crypto.ec checks the update signature (Ed25519); java.net.http fetches updates.
+            modules("java.instrument", "java.sql", "jdk.unsupported", "jdk.crypto.ec", "java.net.http")
             // Code name until the product name is decided. It must not contain "Telegram"
             // unless "Unofficial" comes first (Telegram API Terms 2.3 and 2.4).
             packageName = "autopost"
-            packageVersion = "1.0.0"
+            packageVersion = project.version.toString()
             description = "Social posting CRM for permitted destinations"
+            // Shown by the installer before it installs anything (Sprint 14).
+            licenseFile.set(project.file("src/main/resources/docs/EULA.txt"))
             vendor = "autopost"
             windows {
                 // Fixed upgrade code: never change it, or upgrades install side by side.

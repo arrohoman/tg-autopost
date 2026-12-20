@@ -18,4 +18,7 @@ object AlertTexts {
 
     fun notConfirmed(title: String) =
         "A post to \"$title\" could not be confirmed in the chat. It is held; look in the group before planning it again."
+
+    fun liveOff(title: String) =
+        "A live post to \"$title\" is held: this install may not send for real right now. Check Settings, Setup, then plan it again."
 }

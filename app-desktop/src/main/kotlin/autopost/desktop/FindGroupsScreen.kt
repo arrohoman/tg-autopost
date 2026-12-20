@@ -308,6 +308,7 @@ internal fun describe(problem: FindProblem): String = when (problem) {
     FindProblem.NotSignedIn -> Strings["find.problem.notSignedIn"]
     FindProblem.AccountPaused -> Strings["find.problem.paused"]
     FindProblem.BotOff -> Strings["find.problem.botOff"]
+    FindProblem.DryRunBuild -> Strings["find.problem.dryRunBuild"]
     is FindProblem.Waiting -> Strings.format("find.problem.waiting", local(problem.until))
     is FindProblem.OtherAccount -> Strings["find.problem.otherAccount"]
     is FindProblem.Limit -> joinLine(problem.gate)

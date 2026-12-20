@@ -41,7 +41,8 @@ subprojects {
     apply(plugin = "org.jlleitschuh.gradle.ktlint")
 
     group = "autopost"
-    version = "0.0.1"
+    // One version for the app and its installer (the update check compares it). Numbers only: an MSI needs them.
+    version = "1.0.0"
 
     extensions.configure<KotlinJvmProjectExtension> {
         jvmToolchain(jvmVersion)

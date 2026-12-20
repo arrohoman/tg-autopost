@@ -298,7 +298,12 @@ class Scheduler(
             is Prepared.Go -> r.destination to r.filled
             is Prepared.Stop -> return end(p, r.end.state, r.end.reason)
         }
-        if (!destination.dryRun && mayGoLive(p.accountId) && !sessionReady(p.accountId)) {
+        // A live group's post is never quietly sent as a dry run instead: it is held, and the owner is told why.
+        if (!destination.dryRun && !mayGoLive(p.accountId)) {
+            alert(AlertTexts.liveOff(destination.title))
+            return end(p, PostState.HELD, HoldReason.LIVE_OFF.name)
+        }
+        if (!destination.dryRun && !sessionReady(p.accountId)) {
             alert(AlertTexts.notConnected(destination.title))
             return end(p, PostState.HELD, HoldReason.NOT_CONNECTED.name)
         }
@@ -321,7 +326,7 @@ class Scheduler(
     /** Filled, with the exact words and image, and whether it goes live; the post as it is now, or null if it moved on. */
     private fun markFilled(p: Post, destination: DestinationView, filled: Filled.Ready): Post? {
         posts.move(p.id, PostState.FILLED, null, ACTOR) ?: return null
-        posts.fill(p.id, filled.text, filled.image?.toString(), dryRun = destination.dryRun || !mayGoLive(p.accountId))
+        posts.fill(p.id, filled.text, filled.image?.toString(), dryRun = destination.dryRun)
         return posts.byId(p.id)
     }
 

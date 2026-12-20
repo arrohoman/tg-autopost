@@ -234,12 +234,12 @@ private fun Stat(label: String, value: String, tone: Tone = Tone.NEUTRAL) {
     }
 }
 
-internal fun chooseFile(name: String): java.nio.file.Path? {
+internal fun chooseFile(name: String, extension: String = ".csv"): java.nio.file.Path? {
     val dialog = java.awt.FileDialog(null as java.awt.Frame?, name, java.awt.FileDialog.SAVE).apply { file = name }
     dialog.isVisible = true
     val dir = dialog.directory ?: return null
     val file = dialog.file ?: return null
-    return java.nio.file.Path.of(dir, if (file.endsWith(".csv")) file else "$file.csv")
+    return java.nio.file.Path.of(dir, if (file.endsWith(extension)) file else "$file$extension")
 }
 
 private const val HEALTHY = 80

@@ -4,6 +4,7 @@ import autopost.core.data.AccountHealthRepository
 import autopost.core.data.AccountRepository
 import autopost.core.data.AppSettingsStore
 import autopost.core.data.AuditLog
+import autopost.core.data.BackupService
 import autopost.core.data.BotRepository
 import autopost.core.data.DatabaseError
 import autopost.core.data.DatabaseFiles
@@ -119,6 +120,21 @@ fun startUp(paths: AppPaths, clock: Clock, protector: DataProtector?, redactor: 
         return StartupResult.Failed("startup.error.noDpapi")
     }
     val secrets = FileSecretStore(paths.secrets, protector)
+    // A restore the owner staged last time goes in place now, before the database opens (Sprint 14). If it cannot finish,
+    // the app stops here: opening an empty database instead would hide the data.
+    try {
+        if (BackupService.applyPending(
+                paths.database,
+                secrets,
+                clock.instant(),
+            )
+        ) {
+            log.info("A backup was restored; the database it replaced was kept")
+        }
+    } catch (e: java.io.IOException) {
+        log.error("A staged restore could not be applied: ${e.javaClass.simpleName}")
+        return StartupResult.Failed("startup.error.restoreFailed")
+    }
     val key = when (val result = loadDatabaseKey(secrets, paths.database.database.exists())) {
         is Outcome.Ok -> result.value
         is Outcome.Err -> {

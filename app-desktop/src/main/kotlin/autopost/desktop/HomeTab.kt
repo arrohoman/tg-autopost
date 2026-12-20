@@ -146,7 +146,8 @@ private fun PageFor(tab: HomeTab?, launch: AppLaunch, services: AppServices, per
         HomeTab.QUEUE -> launch.approvals?.let { QueueSection(it, services, person) }
         HomeTab.SCHEDULE -> launch.schedule?.let { ScheduleSection(it, services, person) }
         HomeTab.COMMUNITIES -> if (telegram != null && communities != null) {
-            val requests = remember(person) { GroupSearchService(services, telegram, { person }) }
+            val requests =
+                remember(person) { GroupSearchService(services, telegram, { person }, buildMaySend = { launch.gate.buildMaySend() }) }
             CompositionLocalProvider(LocalAdminRequests provides requests) { CommunitiesSection(communities, telegram) }
         }
         HomeTab.FIND -> telegram?.let { FindGroupsSection(services, it, person) }
@@ -155,7 +156,7 @@ private fun PageFor(tab: HomeTab?, launch: AppLaunch, services: AppServices, per
         HomeTab.CAMPAIGNS -> CampaignsSection(services, person)
         HomeTab.ACCOUNTS -> telegram?.let { AccountsSection(it) }
         HomeTab.AUDIT -> AuditSection(services, person)
-        HomeTab.SETTINGS -> SettingsSection(services, person, pinSet, launch.bot, onChanged)
+        HomeTab.SETTINGS -> SettingsSection(services, person, pinSet, launch.bot, InstallParts(launch.paths, launch.telegram), onChanged)
         null -> EmptyState(Icons.Outlined.Lock, Strings["home.nothing.title"], Strings["home.nothing"])
     }
 }

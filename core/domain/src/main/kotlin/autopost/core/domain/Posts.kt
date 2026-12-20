@@ -133,6 +133,9 @@ enum class HoldReason {
     ACCOUNT_LIMITED,
     GROUP_FORBIDDEN,
     NOT_CONNECTED,
+
+    /** The group is live but this build or install may not send for real now (setup incomplete, dry run forced). */
+    LIVE_OFF,
     NOT_CONFIRMED,
     PERSON,
 }

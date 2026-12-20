@@ -97,31 +97,45 @@ private fun noticeUncleanStop(services: AppServices, marker: RunMarker, bot: Bot
 private fun runPrimary(profile: BuildProfile, dryRunForced: Boolean, paths: AppPaths, activations: MutableSharedFlow<Unit>) {
     val startup = startUp(paths, Clock.systemUTC(), platformProtector())
     val services = (startup as? StartupResult.Ready)?.services
-    services?.let { installCrashLogging(it) }
-    val telegram = services?.let { TelegramService(profile, paths.telegram, it, appVersion()).also { t -> t.resumeSignedInAccounts() } }
-    val current = CurrentPerson()
-    val communities = if (services != null && telegram != null) {
-        CommunityService(services, telegram, { current.value }, { LiveGate(profile, telegram).mayGoLive() }).also { it.watchReviewDates() }
-    } else {
-        null
+    if (services == null) {
+        // The start failed: show the reason, with nothing else running.
+        val parts = AppParts(null, null, null, CurrentPerson(), Runners(null, null, LiveGate(profile, null)))
+        runApp(AppLaunch(profile, dryRunForced, startup, paths, parts), activations.asSharedFlow()) { activations.tryEmit(Unit) }
+        return
     }
-    val approvals = services?.let { Approvals(it, telegram, paths.images) }
-    val bot = if (services != null && approvals != null) BotRunner(services, approvals, profile).also { it.restart() } else null
-    val gate = LiveGate(profile, telegram)
-    val schedule = services?.let { SchedulerRunner(it, telegram, gate) { text -> bot?.alertOwner(text) }.also { r -> r.start() } }
-    startResults(services, telegram)
+    installCrashLogging(services)
+    // A verified update that waits is installed now, after a backup; the app closes and the installer takes over.
+    if (UpdateRunner.installPending(services, paths, BackupSettings(services, paths))) {
+        services.close()
+        return
+    }
+    val telegram = TelegramService(profile, paths.telegram, services, appVersion()).also { it.resumeSignedInAccounts() }
+    val parts = startParts(profile, paths, services, telegram)
     val marker = RunMarker(paths.base.resolve("running.marker"))
-    services?.let { noticeUncleanStop(it, marker, bot) }
+    noticeUncleanStop(services, marker, parts.runners.bot)
     try {
-        val parts = AppParts(telegram, communities, approvals, current, Runners(bot, schedule, gate))
-        runApp(AppLaunch(profile, dryRunForced, startup, paths, parts), activations.asSharedFlow()) {
-            activations.tryEmit(Unit)
-        }
+        runApp(AppLaunch(profile, dryRunForced, startup, paths, parts), activations.asSharedFlow()) { activations.tryEmit(Unit) }
     } finally {
         marker.cleanExit()
-        telegram?.close()
-        services?.close()
+        telegram.close()
+        services.close()
     }
+}
+
+/** Starts everything that runs beside the window: the services each page uses and the background runners. */
+private fun startParts(profile: BuildProfile, paths: AppPaths, services: AppServices, telegram: TelegramService): AppParts {
+    val current = CurrentPerson()
+    val backups = BackupSettings(services, paths)
+    val ready = CachedFlag { Readiness.complete(services, telegram, backups, HelperFiles.present()) }
+    val gate = LiveGate(profile, telegram) { ready.get() }
+    val communities = CommunityService(services, telegram, { current.value }, { gate.mayGoLive() }).also { it.watchReviewDates() }
+    val approvals = Approvals(services, telegram, paths.images)
+    val bot = BotRunner(services, approvals, profile).also { it.restart() }
+    val schedule = SchedulerRunner(services, telegram, gate) { text -> bot.alertOwner(text) }.also { it.start() }
+    startResults(services, telegram)
+    BackupRunner(services, backups) { text -> bot.alertOwner(text) }.start()
+    if (profile == BuildProfile.RELEASE) UpdateRunner(services, paths).start()
+    return AppParts(telegram, communities, approvals, current, Runners(bot, schedule, gate))
 }
 
 /** Results of live posts and the inbox (Sprint 13): reads only, paced, never sends. */

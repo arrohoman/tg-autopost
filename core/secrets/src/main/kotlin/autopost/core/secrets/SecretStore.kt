@@ -27,6 +27,9 @@ interface SecretStore {
     fun put(name: SecretName, secret: Secret): Outcome<Unit, SecretStoreError>
 
     fun delete(name: SecretName): Outcome<Unit, SecretStoreError>
+
+    /** The names of every secret kept, for backups (Sprint 14). */
+    fun names(): List<SecretName>
 }
 
 /** Returns the stored secret, or makes one with [create], stores it and returns it. */
@@ -95,6 +98,15 @@ class FileSecretStore(
         Outcome.Ok(Unit)
     } catch (e: IOException) {
         Outcome.Err(SecretStoreError.WriteFailed(name, e.javaClass.simpleName))
+    }
+
+    override fun names(): List<SecretName> = if (!Files.isDirectory(dir)) {
+        emptyList()
+    } else {
+        Files.list(dir).use { files ->
+            files.map { it.fileName.toString() }.filter { it.endsWith(SUFFIX) }
+                .map { it.removeSuffix(SUFFIX) }.toList().sorted().mapNotNull { runCatching { SecretName(it) }.getOrNull() }
+        }
     }
 
     private fun fileFor(name: SecretName): Path = dir.resolve("${name.value}$SUFFIX")

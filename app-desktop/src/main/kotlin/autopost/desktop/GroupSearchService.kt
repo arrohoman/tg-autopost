@@ -52,6 +52,9 @@ sealed interface FindProblem {
 
     /** This search bot is off in Settings, or its terms were never checked. */
     data object BotOff : FindProblem
+
+    /** This build does not send messages for real (only a release build does, guardrail 12). */
+    data object DryRunBuild : FindProblem
 }
 
 /** What one search press found, and the bot pages it can ask for more from. */
@@ -79,6 +82,8 @@ class GroupSearchService(
     private val finderFor: (accountId: Long) -> GroupFinder? = { id ->
         telegram.readySession(id)?.let { TelegramGroupSearch(it, services.clock) }
     },
+    /** Whether a message to a person may go out for real: a release build only (guardrail 12). */
+    private val buildMaySend: () -> Boolean = { false },
 ) {
     private val repo = services.groupSearch
     private val access = AccountAccess(services, telegram, person, finderFor) { mayUse() }
@@ -139,6 +144,7 @@ class GroupSearchService(
         when (val r = tg.startBot(bot)) {
             is Outcome.Ok -> Outcome.Ok(Unit).also {
                 services.audit.append(person().id, "searchbot.started", "account:$accountId", bot.name)
+                services.settings.set(ReadyKeys.botStarted(bot, accountId), "1", person().id)
             }
             is Outcome.Err -> Outcome.Err(access.searchProblem(accountId, r.error))
         }
@@ -202,6 +208,7 @@ class GroupSearchService(
         pressLock.withLock { withContext(services.io) { sendLocked(communityId, adminUsername.trim().removePrefix("@"), text.trim()) } }
 
     private suspend fun sendLocked(communityId: Long, admin: String, text: String): Outcome<AdminRequestRecord, FindProblem> {
+        if (!buildMaySend()) return Outcome.Err(FindProblem.DryRunBuild)
         val group = services.destinations.byId(communityId) ?: return Outcome.Err(FindProblem.Search(SearchError.NotFound))
         val tg = access.finder(group.accountId) ?: return Outcome.Err(access.problemFor(group.accountId))
         val gate = repo.adminRequestGate(communityId, accountPaused = false) ?: AdminRequestGate.NotAtThisStage

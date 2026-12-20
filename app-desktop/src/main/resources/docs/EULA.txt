@@ -1,0 +1,16 @@
+END-USER LICENCE AGREEMENT (DRAFT, to be reviewed by the owner's lawyer before release)
+
+autopost (working name) is a desktop program for posting the owner's own product offers to Telegram groups and channels
+whose admins have agreed. By installing or using it you agree to the following.
+
+1. Use only where you have permission. You will post only to groups and channels whose admins agreed, and keep a record
+   of that agreement in the program. The program refuses to post without one, and you will not try to get around this.
+2. Telegram's rules. The program uses the Telegram API. You will follow Telegram's Terms of Service, its API Terms of
+   Service and its rules against spam. The program is not made, approved or supported by Telegram.
+3. Honest posts. Your posts state the real price and how to buy, and make no false claims. You are responsible for what
+   your posts say and for having the rights to the names and pictures you use.
+4. Your accounts. You use your own Telegram accounts, signed in by you. The program does not create accounts and does not
+   hide that your accounts share one computer.
+5. No warranty. The program is provided as it is. To the extent the law allows, its makers are not liable for lost
+   sales, removed posts, limited or banned accounts, or lost data. Keep backups.
+6. Third-party parts. The program includes open-source parts under their own licences, listed in THIRD-PARTY-NOTICES.txt.
