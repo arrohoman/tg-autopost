@@ -143,6 +143,12 @@ class ReadinessTest {
         assertTrue(launched.isEmpty())
         assertEquals("", services.settings.get(UpdateRunner.PENDING))
 
+        // The installer was cleaned away: the update is dropped and the app still starts.
+        Files.delete(msi)
+        pend()
+        assertFalse(UpdateRunner.installPending(services, paths, null, pair.public) { launched.add(it) })
+        assertEquals("", services.settings.get(UpdateRunner.PENDING))
+
         Files.writeString(msi, "installer")
         pend()
         assertTrue(UpdateRunner.installPending(services, paths, null, pair.public) { launched.add(it) })

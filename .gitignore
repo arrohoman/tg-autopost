@@ -12,6 +12,11 @@ __pycache__/
 *.env
 .env*
 /secrets/
+# Signing and update keys live outside the repository; never commit one copied in by mistake
+*.pem
+*.pfx
+*.p12
+*.key
 tdlib-db/
 .venv/
 *.egg-info/

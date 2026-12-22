@@ -1,6 +1,7 @@
 package autopost.scheduler
 
 import autopost.core.data.AccountHealthRepository
+import autopost.core.data.CatalogProduct
 import autopost.core.data.DestinationRepository
 import autopost.core.data.DestinationView
 import autopost.core.data.ImageRepository
@@ -214,28 +215,34 @@ class Scheduler(
         return Planner.plan(Planner.Request(now, now.plus(horizon), destinations, posts, booked(now)), random)
     }
 
-    private fun planDestinations(): List<PlanDestination> = stores.destinations.list().mapNotNull { d ->
-        val language = languageOf(d.id) ?: return@mapNotNull null
-        val rules = stores.destinations.rules(d.id)?.effective ?: return@mapNotNull null
-        PlanDestination(d.id, d.accountId, d.timeZone, rules, language).takeIf { mayPostTo(d, rules) }
+    private fun planDestinations(): List<PlanDestination> {
+        // Each account's pause is read once per run, not once per group.
+        val accountPaused = HashMap<Long, Boolean>()
+        return stores.destinations.list().mapNotNull { d ->
+            val language = languageOf(d.id) ?: return@mapNotNull null
+            val rules = stores.destinations.rules(d.id)?.effective ?: return@mapNotNull null
+            val paused = accountPaused.getOrPut(d.accountId) { stores.health.isPaused(d.accountId) }
+            PlanDestination(d.id, d.accountId, d.timeZone, rules, language).takeIf { !paused && mayPostTo(d, rules) }
+        }
     }
 
     /**
      * At the Posting stage with a valid permission record (guardrail 1), the app posts there (Automatic, not Assisted),
-     * not paused, still a member, and its account not paused (guardrail 3).
+     * not paused and still a member. The account's own pause (guardrail 3) is checked by the caller.
      */
     private fun mayPostTo(d: DestinationView, rules: EffectiveRules): Boolean = d.stage == CommunityStage.POSTING &&
         d.permission is PermissionState.Valid &&
         rules.postingMode == PostingMode.AUTOMATIC &&
         d.pause == null &&
-        d.isMember &&
-        stores.health.card(d.accountId).pause == null
+        d.isMember
 
-    private fun planPosts(languages: Set<String>): List<PlanPost> = stores.readyPosts.live()
-        .filter { it.state == ReadyPostState.APPROVED && it.language in languages }
-        .mapNotNull { r ->
-            val product = stores.products.product(r.productId) ?: return@mapNotNull null
-            if (!FillRules.plannable(Filler.facts(stores.products, product))) return@mapNotNull null
+    private fun planPosts(languages: Set<String>): List<PlanPost> {
+        // Many posts share a product (one per language): each product and its price facts are read once per run.
+        val plannable = HashMap<Long, CatalogProduct?>()
+        return stores.readyPosts.live().filter { it.state == ReadyPostState.APPROVED && it.language in languages }.mapNotNull { r ->
+            val product = plannable.getOrPut(r.productId) {
+                stores.products.product(r.productId)?.takeIf { FillRules.plannable(Filler.facts(stores.products, it)) }
+            } ?: return@mapNotNull null
             val words = stores.texts.byId(r.postTextId)?.text.orEmpty()
             val layout = r.template?.let { stores.images.template(it.id, it.version) }?.layout
             if (layout != null && !TemplateWords.hasLanguage(layout, r.language)) return@mapNotNull null
@@ -251,6 +258,7 @@ class Scheduler(
                 textHash = r.contentHash,
             )
         }
+    }
 
     /** Everything that is or will be in a chat from a week back, for caps and gaps. */
     private fun booked(now: Instant): List<Booked> =

@@ -145,7 +145,7 @@ fun startUp(paths: AppPaths, clock: Clock, protector: DataProtector?, redactor: 
     return when (val opened = EncryptedDatabase.open(paths.database, key, clock)) {
         is Outcome.Ok -> {
             opened.value.migration?.let {
-                log.info("Database migrated from v${it.from} to v${it.to}; backup at ${it.backup}")
+                log.info("Database migrated from v${it.from} to v${it.to}; backup ${it.backup.fileName} in the backups folder")
             }
             log.info("Database open at schema v${EncryptedDatabase.schemaVersion}")
             StartupResult.Ready(AppServices(logs, logs.logger(LogChannel.APP, "app"), secrets, opened.value, clock))

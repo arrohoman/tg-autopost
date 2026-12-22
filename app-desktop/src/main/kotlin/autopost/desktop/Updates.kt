@@ -234,29 +234,36 @@ class UpdateRunner(private val services: AppServices, private val paths: AppPath
         ): Boolean {
             val pending = services.settings.get(PENDING)?.takeIf { it.isNotBlank() } ?: return false
             val log = services.logs.logger(LogChannel.APP, "updates")
-            val update = verifiedPending(pending, key) ?: run {
+            val update = verifiedPending(pending, key)
+            val run = update?.let { checkedCopy(paths, it) }
+            if (update == null || run == null) {
+                // Failed its checks, or the installer is gone or changed: dropped, and the app starts as usual.
                 services.settings.set(PENDING, "", "app")
-                log.warn("A waiting update failed its checks and was dropped")
+                log.warn("A waiting update failed its checks or could not be read, and was dropped")
                 return false
             }
-            val waiting = pendingFile(paths.base.resolve("updates"), update.version)
-            val run = Files.createTempDirectory(paths.base, "update-").resolve(waiting.fileName.toString())
-            Files.copy(waiting, run)
-            if (!UpdateVerifier.matches(run, update.sha256)) {
-                services.settings.set(PENDING, "", "app")
-                log.warn("A waiting update does not match its signed hash and was dropped")
+            val backup = backups?.takeIf {
+                it.folder() != null && it.hasPassword()
+            }?.backUpNow(Person.owner("updater"), BackupKind.PRE_UPDATE)
+            if (backup is Outcome.Err) {
+                log.warn("The backup before the update failed; the update waits until a backup works")
                 return false
-            }
-            backups?.takeIf { it.folder() != null && it.hasPassword() }?.let {
-                if (it.backUpNow(Person.owner("updater"), BackupKind.PRE_UPDATE) is Outcome.Err) {
-                    log.warn("The backup before the update failed; the update waits until a backup works")
-                    return false
-                }
             }
             services.settings.set(PENDING, "", "app")
             services.audit.append("updater", "update.installing", "app", update.version)
             launch(run)
             return true
+        }
+
+        /** The waiting installer copied to a fresh folder, or null if it cannot be read or does not match its signed hash. */
+        private fun checkedCopy(paths: AppPaths, update: UpdateManifest): Path? {
+            val waiting = pendingFile(paths.base.resolve("updates"), update.version)
+            val run = try {
+                Files.createTempDirectory(paths.base, "update-").resolve(waiting.fileName.toString()).also { Files.copy(waiting, it) }
+            } catch (_: java.io.IOException) {
+                return null
+            }
+            return run.takeIf { UpdateVerifier.matches(it, update.sha256) }
         }
 
         private fun verifiedPending(pending: String, key: PublicKey?): UpdateManifest? {

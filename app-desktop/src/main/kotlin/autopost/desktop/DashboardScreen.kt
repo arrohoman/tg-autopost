@@ -26,6 +26,7 @@ import autopost.core.domain.Action
 import autopost.core.domain.PermissionState
 import autopost.core.domain.Person
 import autopost.core.domain.PostState
+import autopost.core.domain.PostTextState
 import autopost.core.domain.TeamPermissions
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -134,6 +135,27 @@ object Dashboard {
         }
     }
 
+    /**
+     * The words for a native speaker to read (Sprint 15): each product's current words in every language (approved, or a
+     * draft waiting), with the English back-translation. Product names and words only: no group, buyer or account.
+     */
+    fun languageReviewCsv(services: AppServices): String = buildString {
+        appendLine("language,product,state,words,english back-translation,reads naturally (yes/no),notes and better wording")
+        for (product in services.products.products().sortedBy { it.title.lowercase() }) {
+            services.texts.all(product.id)
+                .filter { it.state == PostTextState.APPROVED || it.state == PostTextState.DRAFT }
+                .groupBy { it.language }.values.map { versions -> versions.maxBy { it.version } }
+                .sortedBy { it.language }
+                .forEach { t ->
+                    appendLine(
+                        listOf(t.language, product.title, t.state.name.lowercase(), t.text, t.backTranslation, "", "").joinToString(",") {
+                            csv(it)
+                        },
+                    )
+                }
+        }
+    }
+
     internal fun csv(v: String): String {
         val safe = if (v.firstOrNull() in FORMULA_START) "'$v" else v
         return "\"" + safe.replace("\"", "\"\"") + "\""
@@ -177,6 +199,17 @@ fun DashboardSection(services: AppServices, person: Person) {
                     Icon(Icons.Outlined.Download, contentDescription = null)
                     Text(Strings["dashboard.export"])
                 }
+                OutlinedButton(onClick = {
+                    if (!TeamPermissions.allows(person, Action.EXPORT_AUDIT, services.team.overrides())) return@OutlinedButton
+                    val file = chooseFile("autopost-language-review.csv") ?: return@OutlinedButton
+                    scope.launch {
+                        withContext(services.io) {
+                            Files.writeString(file, Dashboard.languageReviewCsv(services))
+                            services.audit.append(person.id, "language_review.exported", "post_text")
+                        }
+                        notice = Strings.format("dashboard.exported", file.fileName.toString())
+                    }
+                }) { Text(Strings["dashboard.languageReview"]) }
             }
         }
         notice?.let { Banner(it, tone = Tone.SUCCESS) }

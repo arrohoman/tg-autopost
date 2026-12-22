@@ -132,8 +132,12 @@ object BackupArchive {
         }
         if (!parts.keys.containsAll(PARTS)) throw IOException("a part is missing")
         val manifest = parse(parts.getValue(MANIFEST))
-        val secrets = parse(parts.getValue(SECRETS)).mapValues { (_, v) ->
-            String(Base64.getDecoder().decode(v), Charsets.UTF_8)
+        // A part that does not read as expected is a damaged backup, reported as such rather than thrown on.
+        val secrets = try {
+            parse(parts.getValue(SECRETS)).mapValues { (_, v) -> String(Base64.getDecoder().decode(v), Charsets.UTF_8) }
+                .filterValues { it.isNotEmpty() }
+        } catch (_: IllegalArgumentException) {
+            throw IOException("a secret does not read")
         }
         return BackupContents(manifest, parts.getValue(DATABASE), secrets)
     }

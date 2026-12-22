@@ -126,10 +126,20 @@ class DestinationRepository(private val db: AutopostDatabase, private val clock:
             }
         }
 
+    /**
+     * Runs a group of short reads in one transaction, so one database connection serves them all (outside a transaction
+     * each read opens its own). Use it for reads over every group; keep it short, since it holds the database meanwhile.
+     */
+    fun <T> batch(block: () -> T): T = DbLock.run { db.transactionWithResult { block() } }
+
+    /** Every group, with its pause, membership and permission. Read in one transaction so one connection serves it all. */
     fun list(accountId: Long? = null): List<DestinationView> = DbLock.run {
-        val rows =
-            accountId?.let { db.communityQueries.selectByAccount(it).executeAsList() } ?: db.communityQueries.selectAll().executeAsList()
-        rows.map { view(it) }
+        db.transactionWithResult {
+            val rows =
+                accountId?.let { db.communityQueries.selectByAccount(it).executeAsList() }
+                    ?: db.communityQueries.selectAll().executeAsList()
+            rows.map { view(it) }
+        }
     }
 
     fun byId(id: Long): DestinationView? = DbLock.run { db.communityQueries.selectById(id).executeAsOneOrNull()?.let { view(it) } }

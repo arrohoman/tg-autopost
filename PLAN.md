@@ -473,6 +473,17 @@ Every sprint is built and reviewed on Opus 5.5 (`claude-opus-5-5`). No other mod
 - **Goal:** proven at the target size and safe to hand to the owner.
 - **Scope:** load test in dry run with 10 accounts, 500 groups, 2,000 products in 11 languages (preview under 1 second, start under 10 seconds, 2-hourly check finishes inside the window); security review of secrets, logs and bot; guardrail audit against CLAUDE.md; language test runs read by a native speaker; full-day test on the test DC with a sleep and a crash; owner beta on one account and one destination switched live.
 - **Acceptance:** all targets met; no open critical or high bug; owner signs off.
+- **Progress (2026-12-22, on Opus 5.5):**
+  - [x] Load test in dry run (`scheduler` `LoadTest`; full size with `AUTOPOST_LONG_TESTS=1`, a tenth in every build): 10 accounts, 500 groups across the 11 languages, 2,000 products approved in every language (22,000 ready posts). Measured at full size: worst preview 0.09 s (target under 1 s), the app's own start work 0.03 s (opening the database and its first reads; target under 10 s; TDLib sessions start in the background after the window), one 2-hourly check applied to all 2,000 products 1.6 s (inside the 2-hour window; the network part is paced 2 s per site, 4 sites at once), a planner run 24 s for 200 slots (every 15 minutes, in the background)
+  - [x] Found and fixed by the load test: each draft, preview and approval read every group again (now read once per run, and for previews and approvals at most every 5 seconds; the planner and the send step check each group's rules themselves); the planner read each product, its price facts and each account's health once per post or group (now once per run); reads over every group now share one database connection (each read used to open its own). Before the fixes the tenth-size run took 30 minutes and a preview 0.8 s; after, 2 minutes and 0.02 s
+  - [x] Security review of secrets, logs and the approval bot (Opus 5.5): pass, no critical or high finding. Fixed: a waiting update whose installer was deleted no longer stops the app from starting; the Windows user name is no longer logged with the backup path; key and certificate files are ignored by git; a damaged backup part reads as a damaged backup instead of an error
+  - [x] Language review pack: Dashboard, "Export words for language review" (each product's current words per language with the English back-translation and columns for the reader); the steps are in `docs/release/RC-RUNBOOK.md`
+  - [x] Runbook for the parts that need people: setup, the full day on Telegram's test server with a sleep and a crash (test build, dry run), language review, the owner's beta week with one group live, and the sign-off list (`docs/release/RC-RUNBOOK.md`)
+  - [ ] Guardrail audit against CLAUDE.md (Opus 5.5): started; stopped when the account reached its weekly limit; resumes after it resets (2026-12-24, 22:00 Dhaka time)
+  - [ ] Native speakers read every launch language (people)
+  - [ ] Full day on the test server with a sleep and a crash, by hand (people; the same day runs in every build with a simulated chat)
+  - [ ] Owner beta: one account, one group live, a week (owner)
+  - [ ] Owner signs off
 
 ---
 

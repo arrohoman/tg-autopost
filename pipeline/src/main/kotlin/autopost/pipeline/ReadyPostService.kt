@@ -364,9 +364,23 @@ class ReadyPostService(
         }
     }
 
-    private fun destinationsFor(language: String): List<DestinationRules> = destinations.list()
-        .filter { it.permission is PermissionState.Valid && it.pause == null && texts.language(it.id)?.language == language }
-        .mapNotNull { d -> destinations.rules(d.id)?.effective?.let { DestinationRules(d.title, it) } }
+    /** The groups a preview lists, per language: read again at most every few seconds (it reads every group). */
+    private fun destinationsFor(language: String): List<DestinationRules> {
+        val now = System.nanoTime()
+        val cached = groupsCache?.takeIf { now - it.first < GROUPS_TTL_NANOS }?.second
+        val byLanguage = cached ?: destinations.batch { readGroups() }.also { groupsCache = now to it }
+        return byLanguage[language].orEmpty()
+    }
+
+    @Volatile private var groupsCache: Pair<Long, Map<String, List<DestinationRules>>>? = null
+
+    private fun readGroups(): Map<String, List<DestinationRules>> = destinations.list()
+        .filter { it.permission is PermissionState.Valid && it.pause == null }
+        .mapNotNull { d ->
+            val language = texts.language(d.id)?.language ?: return@mapNotNull null
+            destinations.rules(d.id)?.effective?.let { language to DestinationRules(d.title, it) }
+        }
+        .groupBy({ it.first }, { it.second })
 
     private fun result(decision: ReadyDecision): Outcome<ReadyPost, ReadyError> = when (decision) {
         is ReadyDecision.Done -> Outcome.Ok(decision.post)
@@ -377,5 +391,6 @@ class ReadyPostService(
 
     private companion object {
         val LIVE = setOf(ReadyPostState.WAITING, ReadyPostState.APPROVED)
+        const val GROUPS_TTL_NANOS = 5_000_000_000L
     }
 }

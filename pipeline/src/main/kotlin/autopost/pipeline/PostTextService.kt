@@ -65,7 +65,20 @@ class PostTextService(
     private val styleExample: () -> String = { "" },
 ) {
     /** Languages that active groups use: a valid permission, not paused, a decided language. */
+    /**
+     * The languages the groups need, read again at most every few seconds: it reads every group, and drafting, previews and
+     * approvals ask for it for each post. It only decides what to draft and what a preview warns about; the planner and the
+     * send step check each group's rules themselves, so a few seconds' delay never lets anything through.
+     */
     fun needs(): Map<String, LanguageNeed> {
+        val now = System.nanoTime()
+        needsCache?.let { (at, value) -> if (now - at < NEEDS_TTL_NANOS) return value }
+        return destinations.batch { readNeeds() }.also { needsCache = now to it }
+    }
+
+    @Volatile private var needsCache: Pair<Long, Map<String, LanguageNeed>>? = null
+
+    private fun readNeeds(): Map<String, LanguageNeed> {
         val active = destinations.list().filter { it.permission is PermissionState.Valid && it.pause == null }
         return active.mapNotNull { d ->
             val language = texts.language(d.id)?.language ?: return@mapNotNull null
@@ -85,9 +98,18 @@ class PostTextService(
     }
 
     /** Writes the words for one product and language with the writer chain, if they are needed and allowed. */
-    suspend fun draft(productId: Long, language: String, actor: String): Outcome<PostText, TextError> {
+    suspend fun draft(productId: Long, language: String, actor: String): Outcome<PostText, TextError> =
+        draft(productId, language, actor, needs())
+
+    /** As [draft], with the language needs worked out once for a whole run (they read every group). */
+    private suspend fun draft(
+        productId: Long,
+        language: String,
+        actor: String,
+        needs: Map<String, LanguageNeed>,
+    ): Outcome<PostText, TextError> {
         val product = products.product(productId) ?: return Outcome.Err(TextError.NoSuchProduct)
-        val need = needs()[language]
+        val need = needs[language]
         val blocked = when {
             product.state == ProductState.ARCHIVED || product.state == ProductState.DELISTED -> TextError.ProductNotPostable(product.state)
             need == null -> TextError.LanguageNotNeeded
@@ -164,7 +186,8 @@ class PostTextService(
      * call per missing text; errors are reported, never retried in a loop.
      */
     suspend fun draftMissing(actor: String): DraftRunReport {
-        val needs = needs().keys
+        val needMap = needs()
+        val needs = needMap.keys
         var drafted = 0
         var retired = 0
         val failed = linkedMapOf<Pair<Long, String>, TextError>()
@@ -174,12 +197,16 @@ class PostTextService(
                 val current = texts.current(product.id, language)
                 // Live words, or rejected words waiting for a person to ask for a redraft: nothing to do here.
                 if (current != null) continue
-                when (val r = draft(product.id, language, actor)) {
+                when (val r = draft(product.id, language, actor, needMap)) {
                     is Outcome.Ok -> drafted++
                     is Outcome.Err -> failed[product.id to language] = r.error
                 }
             }
         }
         return DraftRunReport(drafted, retired, failed)
+    }
+
+    private companion object {
+        const val NEEDS_TTL_NANOS = 5_000_000_000L
     }
 }
